@@ -27,6 +27,12 @@ pub fn test_regions() {
             let stats = c.stats(&w)
             expect(stats.full == (x == 1))
             expect_equal(stats.damage_pixels, stats.render_pixels)
+            expect(stats.frame_ns >= 0)
+            let damage = c.visible_damage(&w)
+            let repair = c.buffer_repair(&w)
+            expect_equal(repair.count, damage.count)
+            if x == 90 { expect_equal(damage.count, 2) }
+            if x == 1 { expect_equal(repair.boxes[0].width, w.pixels_w) }
             expect_equal(stats.copy_bytes, stats.render_pixels * 4)
             if x != 1 { expect(stats.render_pixels < size / 8) }
             expect(equal_bytes(c.read_pixels(&w), c.read_pixels(&reference), size * 4))

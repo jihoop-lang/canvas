@@ -6,6 +6,7 @@ import "coords.jhp" { Rect, scaled, bounded }
 import libjihoop.linux { os_close, os_millis, PollFd, poll_fd, poll_events, os_poll_fds, POLLIN }
 import "keyboard.jhp" as keys
 import std.socket_stream { deadline }
+import std.time { monotonic_ns }
 import std.env
 import std.arena as mem
 import std.bytes { equal }
@@ -23,7 +24,7 @@ pub struct Masks {
 // copy_bytes includes GPU readback/linear transfer and the Wayland SHM copy.
 pub struct Stats {
     damage_pixels: i64, render_pixels: i64, upload_bytes: i64
-    copy_bytes: i64, shm_bytes: i64, full: bool
+    copy_bytes: i64, shm_bytes: i64, full: bool, frame_ns: i64
 }
 
 pub struct Window {
@@ -34,6 +35,7 @@ pub struct Window {
     refresh: bool
     clips: [32]Rect, cuts: [32]gpu.Cut, depth: i64, clip_id: i64
     history: areas.History, changes: areas.Region, partial: bool, metrics: Stats
+    private visible: areas.Region, private repaired: areas.Region, started: i64
     drawing: bool, cached: bool, ready: bool, dma: bool
 }
 
@@ -232,6 +234,18 @@ pub fn stats(w: *Window) -> Stats {
     w.metrics
 }
 
+// Return independent snapshots in buffer pixels. Keep reporting the last
+// successful frame even while its successor is being built.
+pub fn visible_damage(w: *Window) -> areas.Region {
+    if w == null { return zeroed(areas.Region) }
+    w.visible
+}
+
+pub fn buffer_repair(w: *Window) -> areas.Region {
+    if w == null { return zeroed(areas.Region) }
+    w.repaired
+}
+
 fn update_masks(w: *Window) {
     if w.masks.context != null { w.refresh = w.masks.update(w.masks.context, &w.frame) }
 }
@@ -249,9 +263,13 @@ fn submit(w: *Window, out: *gpu.Output, slot: i64, display: bool) -> bool {
     let rendered = areas.area(&repair)
     let shm = if display && !w.dma { rendered * 4 } else { 0 }
     let transfer = if out.scanout.framebuffer == null { rendered * 4 } else { 0 }
+    w.visible = w.changes
+    w.repaired = repair
+    let elapsed = monotonic_ns() - w.started
     w.metrics = Stats { damage_pixels: areas.area(&w.changes), render_pixels: rendered,
                         upload_bytes: w.renderer.upload_bytes, copy_bytes: transfer + shm,
-                        shm_bytes: shm, full: rendered == w.pixels_w * w.pixels_h }
+                        shm_bytes: shm, full: rendered == w.pixels_w * w.pixels_h,
+                        frame_ns: if elapsed < 0 { 0 } else { elapsed } }
     if slot == 2 { w.cached = true }
     true
 }

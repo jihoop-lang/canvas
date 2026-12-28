@@ -9,7 +9,7 @@ text and widgets. Jway runs the display server.
 
 ## Try it
 
-With Jihoop 0.21.0 on Linux and a Vulkan 1.0 driver, run the commands below.
+With Jihoop 0.21.0 on Linux and a Vulkan 1.1 driver, run the commands below.
 The interactive example also needs a Wayland session. Move the pointer over
 the tiles, use the arrow keys or Space, and press Escape to quit.
 
@@ -55,7 +55,10 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   `stats(w)` reports the last successful frame. Compare `damage_pixels` with
   `render_pixels` and `full`. `copy_bytes` counts the output transfer plus
   `shm_bytes` copied to the Wayland slot. `upload_bytes` counts user texture
-  uploads since clear, excluding glyph masks.
+  uploads since clear, excluding glyph masks. `frame_ns` measures elapsed time
+  from clear to submission completion, including any buffer wait.
+  `visible_damage(w)` and `buffer_repair(w)` return copies of the physical
+  rectangles used in that frame. Inspect `boxes[0..count]` on each result.
 - Use `upload_bgra` for allocation or resize. Before drawing a reused texture,
   call `upload_bgra_region` with a full tightly packed image and a rectangle
   in **source pixels**. Only that rectangle is uploaded. Never update a

@@ -188,13 +188,8 @@ pub fn render(r: *Renderer, out: *Output, frame: *Frame) -> bool {
 // A partial pass needs an initialized attachment and a valid copy of all
 // untouched pixels in the selected output slot.
 pub fn render_regions(r: *Renderer, out: *Output, frame: *Frame, update: *areas.Region) -> bool {
-    if r.device == null || !valid(r, out, frame) || update == null ||
-       update.count < 1 || update.count > update.boxes.len || !inputs_ready(r, frame) { return false }
-    for i in 0..update.count {
-        let b = update.boxes[i]
-        if !bounded(b) || b.x < 0 || b.y < 0 || b.width == 0 || b.height == 0 ||
-           b.x + b.width > out.width || b.y + b.height > out.height { return false }
-    }
+    if r.device == null || !valid(r, out, frame) ||
+       !areas.valid(update, out.width, out.height) || update.count == 0 || !inputs_ready(r, frame) { return false }
     if out.scanout.framebuffer != null { return record(r, out, frame, update) }
     out.storage.handle != null && ensure_target(r, out.width, out.height) && record(r, out, frame, update)
 }

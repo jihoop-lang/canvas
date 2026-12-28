@@ -336,6 +336,14 @@ pub fn test_damage() {
         let touched = ui.contains(repair.boxes[0], i % 8, i / 8) || ui.contains(repair.boxes[1], i % 8, i / 8)
         expect_equal(target[i], if touched { source[i] } else { 0u32 })
     }
+    b.busy = false
+    repair.boxes[0].x = -1
+    expect(!wl.present(s, 0, &source[0] as *u8, 4, 3, &visible, &repair))
+    repair.count = 0
+    visible.count = 0
+    expect(wl.present(s, 0, &source[0] as *u8, 4, 3, &visible, &repair))
+    expect(read_exact(fd, &packet[0] as *u8, 64))
+    expect(packet[9] == 0x00180002 && packet[12] == 0 && packet[13] == 0)
     b.mapping = null
     ui.close(&w)
     os_close(fd)

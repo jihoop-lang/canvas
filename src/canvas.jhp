@@ -2,6 +2,7 @@ import "window.jhp" { Window }
 import "coords.jhp" { Rect, rect, physical, intersect, bounded }
 import "../vulkan/mod.jhp" as gpu
 import std.arena { reserve_array }
+import std.time { monotonic_ns }
 
 struct Source { slot: i64, uv: f32x4, limits: f32x4 }
 
@@ -26,6 +27,7 @@ pub fn solid(rgb: i64) -> Paint { gradient(rgb, rgb) }
 // Begin a frame. Capacity is retained across frames, including resizes.
 pub fn clear(w: *Window, rgb: i64) -> bool {
     if w.arena == null { return false }
+    w.started = monotonic_ns()
     gpu.discard_frame(&w.renderer)
     w.changes.count = 0
     w.partial = false

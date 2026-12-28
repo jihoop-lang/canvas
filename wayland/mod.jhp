@@ -246,9 +246,10 @@ pub fn present(s: *Display, index: i64, pixels: *u8, logical_width: i64, logical
                changes: *region.Region, repair: *region.Region) -> bool {
     if index < 0 || index > 1 || logical_width < 1 || logical_height < 1 { return false }
     let b = &s.slots[index]
-    if b.busy || b.id == 0 { return false }
+    if b.busy || b.id == 0 || !region.valid(changes, b.width, b.height) ||
+       !region.valid(repair, b.width, b.height) { return false }
     if !b.dma {
-        if pixels == null { return false }
+        if pixels == null || b.mapping == null { return false }
         for i in 0..repair.count {
             let r = repair.boxes[i]
             let start = (r.y * b.width + r.x) * 4
@@ -265,6 +266,11 @@ pub fn present(s: *Display, index: i64, pixels: *u8, logical_width: i64, logical
     if s.viewport != 0 { request(s, s.viewport, 2, [logical_width, logical_height]); }
     else if s.version >= 3 { request(s, s.surface, 8, [b.width / logical_width]); }
     if !request(s, s.surface, 1, [b.id, 0, 0]) { return false }
+    // Keep explicit no-change commits distinct from clients that omit
+    // damage altogether. The latter may rely on a full-copy fallback.
+    if changes.count == 0 && !request(s, s.surface, if s.version >= 4 { 9 } else { 2 }, [0, 0, 0, 0]) {
+        return false
+    }
     for i in 0..changes.count {
         let r = changes.boxes[i]
         if s.version >= 4 {

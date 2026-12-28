@@ -1,6 +1,6 @@
 // Rectangles here are clipped to the current physical target before insertion.
 // Coalesce overlaps and abutting spans. Fall back to a bounding box on overflow.
-import "coords.jhp" { Rect, rect, intersect }
+import "coords.jhp" { Rect, rect, bounded, intersect }
 
 pub struct Region { count: i64, boxes: [16]Rect }
 
@@ -33,6 +33,16 @@ pub fn add(dst: *Region, box: Rect) {
     }
     dst.boxes[dst.count] = b
     dst.count += 1
+}
+
+pub fn valid(r: *Region, width: i64, height: i64) -> bool {
+    if r == null || r.count < 0 || r.count > r.boxes.len { return false }
+    for i in 0..r.count {
+        let b = r.boxes[i]
+        if !bounded(b) || b.x < 0 || b.y < 0 || b.width == 0 || b.height == 0 ||
+           b.x + b.width > width || b.y + b.height > height { return false }
+    }
+    true
 }
 
 pub fn extend(dst: *Region, src: *Region) {

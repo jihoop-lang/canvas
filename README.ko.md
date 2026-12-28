@@ -9,7 +9,7 @@ Wayland 클라이언트입니다. 도형과 클리핑, 텍스처, 입력, 화면
 
 ## 실행
 
-Linux에 Jihoop 0.21.0과 Vulkan 1.0 드라이버를 준비하세요. 대화형 예제에는
+Linux에 Jihoop 0.21.0과 Vulkan 1.1 드라이버를 준비하세요. 대화형 예제에는
 Wayland 세션도 필요합니다. 포인터나 방향키, Space로 강조한 타일을 옮기고
 Escape로 종료합니다.
 
@@ -54,7 +54,10 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   다른 영역만 보냅니다. `stats(w)`로 마지막 성공 프레임의 `damage_pixels`와
   `render_pixels`, `full`을 확인하세요. `copy_bytes`에는 출력 전송과 Wayland
   공유 메모리 복사량인 `shm_bytes`가 들어갑니다. `upload_bytes`는 clear 이후
-  올린 사용자 텍스처 바이트 수이며 글자 마스크는 제외합니다.
+  올린 사용자 텍스처 바이트 수이며 글자 마스크는 제외합니다. `frame_ns`는
+  버퍼 대기를 포함해 clear부터 제출 완료까지 걸린 나노초입니다.
+  `visible_damage(w)`와 `buffer_repair(w)`로 해당 프레임의 변경 영역과 버퍼 복구
+  영역을 각각 복사해 받습니다. 각 결과의 `boxes[0..count]`는 물리 픽셀 단위입니다.
 - 할당과 크기 변경에는 `upload_bgra`를 씁니다. 텍스처를 재사용할 때는 그리기 전에
   `upload_bgra_region`에 행 간 패딩 없는 전체 이미지와 **원본 픽셀** 단위 사각형을
   넘기세요. 사각형 부분만 전송합니다. 현재 프레임이 참조하는 텍스처는 갱신할 수
