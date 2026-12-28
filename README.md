@@ -1,6 +1,6 @@
 # Canvas
 
-[한국어](README.ko.md)
+[Korean](README.ko.md)
 
 Canvas is the Vulkan renderer and Wayland client used by Jihoop GUI and the
 Jway Vulkan compositor. A small drawing program needs only this package.
