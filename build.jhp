@@ -1,0 +1,4 @@
+import std.build { Context, project }
+
+// Build the interactive damage example.
+pub fn build(ctx: *Context) { project(ctx) }

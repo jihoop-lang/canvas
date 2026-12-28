@@ -1,0 +1,9 @@
+import std.package *
+
+pub fn project() = Package {
+    name: "canvas",
+    version: "0.1.0",
+    entry: "examples/regions.jhp",
+}
+
+pub fn resources() = [file("LICENSE", "LICENSE")]

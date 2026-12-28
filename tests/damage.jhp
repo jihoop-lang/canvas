@@ -1,0 +1,58 @@
+import "../src/region.jhp" as a
+import "../mod.jhp" as c
+import std.testing { expect, expect_equal }
+
+// Round outwards at fractional scale, clipping before and after the target.
+pub fn test_scale() {
+    let b = a.convert(c.rect(1, 3, 2, 4), 12, 10, 150)
+    expect_equal(b.x, 1)
+    expect_equal(b.y, 3)
+    expect_equal(b.width, 3)
+    expect_equal(b.height, 6)
+    let edge = a.convert(c.rect(-1, -3, 9, 10), 6, 7, 150)
+    expect_equal(edge.width, 6)
+    expect_equal(edge.height, 7)
+    expect_equal(a.convert(c.rect(6, 2, 2, 3), 6, 7, 120).width, 0)
+    expect_equal(a.convert(c.rect(3, 2, 0, 3), 6, 7, 150).width, 0)
+}
+
+// Keep sparse rectangles separate, merge touching spans and bound a fragmented update.
+pub fn test_limits() {
+    var r = zeroed(a.Region)
+    for i in 0..16 { a.add(&r, c.rect(4 * i, 0, 2, 3)) }
+    expect_equal(r.count, 16)
+    expect_equal(a.area(&r), 96)
+    a.add(&r, c.rect(2, 0, 2, 3))
+    expect_equal(r.count, 15)
+    expect_equal(a.area(&r), 102)
+    a.add(&r, c.rect(0, 0, 5, 2))
+    expect_equal(a.area(&r), 102)
+    a.add(&r, c.rect(64, 0, 1, 1))
+    a.add(&r, c.rect(68, 0, 1, 1))
+    expect_equal(r.count, 1)
+    expect_equal(a.area(&r), 207)
+}
+
+// Repair only what a released slot has missed, including repeated use of its peer.
+pub fn test_history() {
+    var h = zeroed(a.History)
+    var first = a.whole(100, 50)
+    var change = a.whole(3, 5)
+    var r = a.repair(&h, 0, &first, 100, 50)
+    expect_equal(a.area(&r), 5000)
+    a.finish(&h, 0, &first)
+    r = a.repair(&h, 1, &change, 100, 50)
+    expect_equal(a.area(&r), 5000)
+    a.finish(&h, 1, &change)
+    change.boxes[0].x = 10
+    r = a.repair(&h, 1, &change, 100, 50)
+    expect_equal(a.area(&r), 15)
+    a.finish(&h, 1, &change)
+    change.boxes[0].x = 20
+    r = a.repair(&h, 0, &change, 100, 50)
+    expect_equal(a.area(&r), 45)
+    a.finish(&h, 0, &change)
+    expect_equal(a.area(&h.stale[0]), 0)
+    expect_equal(a.area(&h.stale[1]), 15)
+    expect(h.ready && !h.seen[2])
+}

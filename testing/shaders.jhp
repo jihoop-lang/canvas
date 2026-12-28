@@ -1,0 +1,6 @@
+import std.task { Context, jihoop }
+pub fn shaders(ctx: *Context, opt: str, stem: str) {
+    let prefix = format(ctx.mem, f"{ctx.tmp}/{stem}")
+    jihoop(ctx, ["run", "--offline", opt, "tests/shaders.jhp", "--",
+            format(ctx.mem, f"{prefix}vertex.spv"), format(ctx.mem, f"{prefix}fragment.spv")])
+}

@@ -1,0 +1,81 @@
+import "../mod.jhp" as c
+import std.testing { expect, expect_equal }
+import std.bytes { equal_bytes }
+import std.task { Context, jihoop }
+
+fn frame(w: *c.Window, x: i64, old: i64) -> bool {
+    let box = c.rect(x, 13, 11, 7)
+    if !c.clear(w, 0x443829) || !c.round_clip(w, c.rect(5, 8, 123, 29), 8) ||
+       !c.paint(w, c.rect(0, 0, 131, 43), 3, c.gradient(0xffee56, 0x8999bb)) ||
+       !c.rounded(w, box, 3, 0xaabbcc) || !c.unclip(w) { return false }
+    if old >= 0 && (!c.damage(w, c.rect(old, 13, 11, 7)) || !c.damage(w, box)) { return false }
+    c.present(w)
+}
+
+// Match a full render byte for byte with separate, overlapping and fractional updates.
+pub fn test_regions() {
+    var w = zeroed(c.Window)
+    var reference = zeroed(c.Window)
+    expect(c.offscreen(&w, 131, 43) && c.offscreen(&reference, 131, 43))
+    expect(!c.damage(&w, c.rect(0, 0, 1, 1)))
+    for scale in [120, 150, 180] {
+        expect(c.resize_offscreen(&w, 131, 43, scale) && c.resize_offscreen(&reference, 131, 43, scale))
+        let size = w.pixels_w * w.pixels_h
+        var old = 0
+        for x in [1, 90, 92, 125, 0] {
+            expect(frame(&w, x, old) && frame(&reference, x, -1))
+            let stats = c.stats(&w)
+            expect(stats.full == (x == 1))
+            expect_equal(stats.damage_pixels, stats.render_pixels)
+            expect_equal(stats.copy_bytes, stats.render_pixels * 4)
+            if x != 1 { expect(stats.render_pixels < size / 8) }
+            expect(equal_bytes(c.read_pixels(&w), c.read_pixels(&reference), size * 4))
+            old = x
+        }
+        expect(c.clear(&w, 0) && !c.damage(&w, c.rect(0, 0, -1, 0)) &&
+               c.damage(&w, c.rect(-6, 0, 5, 4)) && c.present(&w))
+        expect_equal(c.stats(&w).render_pixels, 0)
+        expect(equal_bytes(c.read_pixels(&w), c.read_pixels(&reference), size * 4))
+        expect(c.clear(&w, 0) && c.present(&w))
+        expect(c.stats(&w).full)
+    }
+    c.close(&reference)
+    c.close(&w)
+}
+
+// Replace two rows of a live BGRA texture and keep all other texels unchanged.
+pub fn test_upload() {
+    var w = zeroed(c.Window)
+    var img = zeroed(c.Image)
+    var data = zeroed([77]u32)
+    let pixels = &data[0] as *u8
+    let box = c.rect(2, 3, 5, 2)
+    let full = c.rect(0, 0, 11, 7)
+    expect(c.offscreen(&w, 11, 7) && c.clear(&w, 0))
+    expect(!c.upload_bgra_region(&w, &img, 11, 7, pixels, 308, box))
+    for i in 0..77 { data[i] = 0xff102030u32 }
+    expect(c.upload_bgra(&w, &img, 11, 7, pixels, 308) && c.image(&w, img, full) && c.present(&w))
+    expect_equal(c.stats(&w).upload_bytes, 308)
+    expect(!c.upload_bgra_region(&w, &img, 11, 7, pixels, 308, box))
+    expect(c.clear(&w, 0))
+    for i in 0..77 { data[i] = 0xffed6b45u32 }
+    for bad in [c.rect(-1, 2, 1, 1), c.rect(11, 0, 1, 1), c.rect(0, 7, 1, 1), c.rect(0, 0, 0, 1)] {
+        expect(!c.upload_bgra_region(&w, &img, 11, 7, pixels, 308, bad))
+    }
+    expect(!c.upload_bgra_region(&w, &img, 11, 7, pixels, 307, box))
+    expect(!c.upload_bgra_region(&w, &img, 10, 7, pixels, 308, box))
+    expect(c.upload_bgra_region(&w, &img, 11, 7, pixels, 308, box) &&
+           c.image(&w, img, full) && c.present(&w))
+    expect_equal(c.stats(&w).upload_bytes, 40)
+    let result = c.read_pixels(&w) as *u32
+    for i in 0..77 {
+        let expected = if c.contains(box, i % 11, i / 11) { 0xffed6b45u32 } else { 0xff102030u32 }
+        expect_equal(result[i], expected)
+    }
+    expect(c.free_image(&w, img) && !c.valid_image(&w, img))
+    expect(c.clear(&w, 0) && !c.upload_bgra_region(&w, &img, 11, 7, pixels, 308, box))
+    c.close(&w)
+}
+
+// Render quads, validate clip and image bounds and export when supported.
+pub fn test_gpu(ctx: *Context) { jihoop(ctx, ["run", "--offline", "tests/gpu.jhp"]) }

@@ -1,0 +1,4 @@
+// Extend a window with a host-provided mask texture for text or icons.
+pub import "src/window.jhp" { Masks, initialize }
+pub import "vulkan/mod.jhp" { Frame }
+pub import "src/canvas.jhp" { mask }

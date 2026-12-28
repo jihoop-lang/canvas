@@ -1,0 +1,86 @@
+// Rectangles here are clipped to the current physical target before insertion.
+// Coalesce overlaps and abutting spans. Fall back to a bounding box on overflow.
+import "coords.jhp" { Rect, rect, intersect }
+
+pub struct Region { count: i64, boxes: [16]Rect }
+
+fn bounds(a: Rect, b: Rect) -> Rect {
+    let x = if a.x < b.x { a.x } else { b.x }
+    let y = if a.y < b.y { a.y } else { b.y }
+    let r = if a.x + a.width > b.x + b.width { a.x + a.width } else { b.x + b.width }
+    let d = if a.y + a.height > b.y + b.height { a.y + a.height } else { b.y + b.height }
+    rect(x, y, r - x, d - y)
+}
+
+pub fn add(dst: *Region, box: Rect) {
+    if box.width <= 0 || box.height <= 0 { return }
+    var b = box
+    var i = 0
+    while i < dst.count {
+        let old = dst.boxes[i]
+        let combined = bounds(old, b)
+        if intersect(old, b).width > 0 ||
+           combined.width * combined.height <= b.width * b.height + old.width * old.height {
+            dst.count -= 1
+            dst.boxes[i] = dst.boxes[dst.count]
+            b = combined
+            i = 0
+        } else { i += 1 }
+    }
+    if dst.count == dst.boxes.len {
+        for j in 0..dst.count { b = bounds(b, dst.boxes[j]) }
+        dst.count = 0
+    }
+    dst.boxes[dst.count] = b
+    dst.count += 1
+}
+
+pub fn extend(dst: *Region, src: *Region) {
+    for i in 0..src.count { add(dst, src.boxes[i]) }
+}
+
+pub fn area(r: *Region) -> i64 {
+    var pixels = 0
+    for i in 0..r.count { pixels += r.boxes[i].width * r.boxes[i].height }
+    pixels
+}
+
+pub fn whole(width: i64, height: i64) -> Region {
+    var r = zeroed(Region)
+    add(&r, rect(0, 0, width, height))
+    r
+}
+
+// Round outwards. Fractional scaling can make two logical spans share a pixel.
+pub fn convert(box: Rect, width: i64, height: i64, scale: i64) -> Rect {
+    let x = if box.x > 0 { box.x * scale / 120 } else { 0 }
+    let y = if box.y > 0 { box.y * scale / 120 } else { 0 }
+    let right = ((box.x + box.width) * scale + 119) / 120
+    let bottom = ((box.y + box.height) * scale + 119) / 120
+    if box.width == 0 || box.height == 0 || right <= x || bottom <= y { return zeroed(Rect) }
+    let x1 = if right < width { right } else { width }
+    let y1 = if bottom < height { bottom } else { height }
+    if x >= x1 || y >= y1 { return zeroed(Rect) }
+    rect(x, y, x1 - x, y1 - y)
+}
+
+// Two presentable slots plus an independent offscreen readback. Only advance
+// this history after successful submission. An uninitialized slot is repaired
+// in full even when the compositor only needs a tiny visible change.
+pub struct History { seen: [3]bool, stale: [3]Region, ready: bool }
+
+pub fn repair(h: *History, slot: i64, changes: *Region, width: i64, height: i64) -> Region {
+    if !h.seen[slot] { return whole(width, height) }
+    var r = h.stale[slot]
+    extend(&r, changes)
+    r
+}
+
+pub fn finish(h: *History, slot: i64, changes: *Region) {
+    h.ready = true
+    h.seen[slot] = true
+    for i in 0..h.seen.len {
+        if i == slot { h.stale[i].count = 0 }
+        else if h.seen[i] { extend(&h.stale[i], changes) }
+    }
+}

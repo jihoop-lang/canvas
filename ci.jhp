@@ -1,0 +1,20 @@
+import std.ci { Context, build, check, test, capture }
+import std.release { checked_packages }
+import std.testing { expect_equal }
+import "project.jhp" { project }
+
+// Check drawing inputs and Wayland messages without starting a desktop.
+pub fn ci(ctx: *Context) {
+    check(ctx)
+    build(ctx)
+    for opt in ["-O0", "-O3"] { test(ctx, opt) }
+}
+
+fn version(ctx: *Context, bin: str) {
+    expect_equal(capture(ctx, [bin, "--version"]), format(ctx.mem, f"canvas {project().version}\n"))
+}
+
+// Package the example on version tags.
+pub fn release(ctx: *Context) {
+    checked_packages(ctx, project(), ["x86_64-linux", "aarch64-linux"], version);
+}

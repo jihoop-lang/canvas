@@ -1,0 +1,85 @@
+// Hover or click to move the accent tile. Report the old and new positions.
+import "../mod.jhp" as c
+import std.bytes { equal }
+import std.io { print_int, print, println, put }
+
+const COLS = 12
+const ROWS = 8
+
+fn tile(w: *c.Window, i: i64) -> c.Rect {
+    let cw = w.width / (COLS + 1)
+    let ch = w.height / (ROWS + 1)
+    let x = (w.width - COLS * cw) / 2 + (i % COLS) * cw
+    let y = (w.height - ROWS * ch) / 2 + (i / COLS) * ch
+    c.rect(x, y, cw, ch)
+}
+
+fn draw(w: *c.Window, old: i64, current: i64) -> bool {
+    if !c.clear(w, 0x111521) { return false }
+    for i in 0..COLS * ROWS {
+        let b = tile(w, i)
+        if b.width < 8 || b.height < 8 { continue }
+        let inner = c.rect(b.x + 3, b.y + 3, b.width - 6, b.height - 6)
+        let color = if i == current { c.gradient(0xffda83, 0xff7045) }
+                    else if (i % COLS + i / COLS) % 4 == 0 { c.gradient(0x45648d, 0x263c5d) }
+                    else { c.gradient(0x29354c, 0x1d283d) }
+        if !c.paint(w, inner, 9, color) { return false }
+    }
+    if old >= 0 && (!c.damage(w, tile(w, old)) || !c.damage(w, tile(w, current))) { return false }
+    c.present(w)
+}
+
+fn select(w: *c.Window, current: i64, x: i64, y: i64) -> i64 {
+    for i in 0..COLS * ROWS { if c.contains(tile(w, i), x, y) { return i } }
+    current
+}
+
+fn run(w: *c.Window, demo: bool) -> i64 {
+    var current = 41
+    if !draw(w, -1, current) { return 2 }
+    if demo {
+        if !draw(w, current, 54) { return 2 }
+        let s = c.stats(w)
+        print_int(s.render_pixels)
+        print(" / ")
+        print_int(w.pixels_w * w.pixels_h)
+        println(" pixels redrawn")
+        return 0
+    }
+    while true {
+        var next = current
+        var repaint = false
+        match c.wait(w) {
+            c.Failed => { return 3 }
+            c.Quit => { return 0 }
+            c.Key(key) => {
+                if key == 27 { return 0 }
+                if key == c.LEFT { next = (current + COLS * ROWS - 1) % (COLS * ROWS) }
+                if key == c.RIGHT || key == 32 { next = (current + 1) % (COLS * ROWS) }
+            }
+            c.Redraw => { repaint = true }
+            c.Motion(x, y) => { next = select(w, current, x, y) }
+            c.Click(x, y) => { next = select(w, current, x, y) }
+            _ => {}
+        }
+        if (repaint || current != next) && !draw(w, if repaint { -1 } else { current }, next) { return 2 }
+        current = next
+    }
+    0
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc == 2 && equal(argv[1], "--version") {
+        println("canvas 0.1.0")
+        return 0
+    }
+    let demo = argc == 2 && equal(argv[1], "--offscreen")
+    if argc > 1 && !demo { put(2, "usage: canvas [--version | --offscreen]\n"); return 1 }
+    var w = zeroed(c.Window)
+    let opened = if demo { c.offscreen(&w, 780, 540) }
+                 else { c.open(&w, "Canvas", 780, 540, argv + argc + 1) }
+    if !opened { put(2, "canvas could not open the display or Vulkan device\n"); return 1 }
+    let result = run(&w, demo)
+    c.close(&w)
+    result
+}

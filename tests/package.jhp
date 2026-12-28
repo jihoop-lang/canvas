@@ -1,0 +1,14 @@
+import "../testing/shaders.jhp" { shaders }
+import std.task { Context, jihoop, read }
+import std.testing { expect_equal }
+
+// Compare both SPIR-V modules byte for byte at -O0 and -O3.
+pub fn test_shaders(ctx: *Context) {
+    shaders(ctx, "-O0", "debug-")
+    shaders(ctx, "-O3", "optimized-")
+    for name in ["vertex.spv", "fragment.spv"] {
+        let debug = read(ctx, format(ctx.mem, f"{ctx.tmp}/debug-{name}"))
+        let optimized = read(ctx, format(ctx.mem, f"{ctx.tmp}/optimized-{name}"))
+        expect_equal(debug, optimized)
+    }
+}
