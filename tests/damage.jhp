@@ -1,5 +1,6 @@
 import "../src/region.jhp" as a
 import "../mod.jhp" as c
+import std.arena as mem
 import std.testing { expect, expect_equal }
 
 // Borrow just the occupied rectangles and reject counts outside the backing array.
@@ -112,4 +113,32 @@ pub fn test_history() {
     expect_equal(a.area(&h.stale[0]), 0)
     expect_equal(a.area(&h.stale[1]), 15)
     expect(h.ready && !h.seen[2])
+}
+
+// A clipped path uses frame capacity only for segments that can paint.
+pub fn test_line_bounds() {
+    var w = zeroed(c.Window)
+    w.arena = mem.arena()
+    defer mem.release(w.arena)
+    w.renderer.side = 1
+    w.width = 72
+    w.height = 38
+    w.pixels_w = 72
+    w.pixels_h = 38
+    w.scale = 120
+    expect(c.clear(&w, 0) && c.clip(&w, c.rect(20, 10, 16, 16)))
+    for i in 0..4096 {
+        expect(c.line(&w, -i, 0, 72, 0, 1.0, 0xffffff))
+    }
+    // The bounding rectangle covers the window but the diagonal misses it.
+    expect(c.line(&w, -1048576, -1048320, 1048320, 1048576, 2.0, 0xffffff))
+    expect_equal(w.frame.count, 0)
+    expect_equal(w.capacity, 0)
+    expect(!c.line(&w, -1048577, 0, 72, 0, 1.0, 0xffffff))
+    expect(!c.line(&w, 0, 0, 72, 0, 0.0, 0xffffff))
+    // A thick stroke can reach into the clip even if its centerline misses.
+    expect(c.line(&w, 4, 8, 68, 8, 6.0, 0xffffff))
+    expect(c.line(&w, 22, 12, 22, 12, 2.0, 0xffffff))
+    expect_equal(w.frame.count, 2)
+    expect(c.unclip(&w))
 }

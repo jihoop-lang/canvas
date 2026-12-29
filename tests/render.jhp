@@ -154,5 +154,134 @@ pub fn test_upload() {
     c.close(&w)
 }
 
+fn lines(w: *c.Window, extent: i64) -> bool {
+    c.clear(w, 0) &&
+        c.line(w, -extent, 3, extent, 3, 2.0, 0xff3030) &&
+        c.line(w, 11, extent, 11, -extent, 2.0, 0x44ff66) &&
+        c.line(w, extent, extent, -extent, -extent, 1.5, 0x7788ff) &&
+        c.line(w, -extent, 10, 6, 10, 3.0, 0xffff44) &&
+        c.present(w)
+}
+
+fn compare_pixels(pixels: *u8, expected: *u8, bytes: i64) {
+    var worst = 0
+    for i in 0..bytes {
+        let delta = pixels[i] as i64 - expected[i] as i64
+        if delta > worst { worst = delta }
+        if -delta > worst { worst = -delta }
+    }
+    // Interpolation can round a color to either adjacent byte.
+    expect(worst <= 1)
+}
+
+// Long segments retain the same coverage, including the cap of a visible endpoint.
+pub fn test_long_lines() {
+    var w = zeroed(c.Window)
+    var reference = zeroed(c.Window)
+    expect(c.offscreen(&w, 17, 13) && c.offscreen(&reference, 17, 13))
+    defer c.close(&w)
+    defer c.close(&reference)
+    for scale in [120, 150, 240, 480, 960] {
+        expect(c.resize_offscreen(&w, 17, 13, scale) && c.resize_offscreen(&reference, 17, 13, scale))
+        expect(lines(&w, 1048576) && lines(&reference, 32))
+        let pixels = c.read_pixels(&w)
+        let expected = c.read_pixels(&reference)
+        expect(pixels != null && expected != null)
+        let middle = c.scaled(3, scale) * w.pixels_w + c.scaled(14, scale)
+        expect_equal(pixels[middle * 4 + 2] as i64, 255)
+        compare_pixels(pixels, expected, w.pixels_w * w.pixels_h * 4)
+    }
+}
+
+// A nested clip changes which samples survive without moving the stroke.
+pub fn test_line_scissor() {
+    var w = zeroed(c.Window)
+    var reference = zeroed(c.Window)
+    expect(c.offscreen(&w, 127, 83) && c.offscreen(&reference, 127, 83))
+    defer c.close(&w)
+    defer c.close(&reference)
+    let box = c.rect(7, 6, 70, 45)
+    let cut = c.physical(box, 150)
+    expect(c.resize_offscreen(&w, 127, 83, 150) && c.resize_offscreen(&reference, 127, 83, 150))
+    expect(c.clear(&w, 0) && c.clip(&w, box) && c.clear(&reference, 0))
+    for i in 0..12 {
+        let y = i * 5 + 2
+        expect(c.line(&w, -50, y, 173, y + 7, 1.5, 0xffffff))
+        expect(c.line(&reference, -50, y, 173, y + 7, 1.5, 0xffffff))
+    }
+    expect(c.unclip(&w) && c.present(&w) && c.present(&reference))
+    let pixels = c.read_pixels(&w)
+    let expected = c.read_pixels(&reference)
+    expect(pixels != null && expected != null)
+    for y in cut.y..cut.y + cut.height {
+        let start = (y * w.pixels_w + cut.x) * 4
+        expect(equal_bytes(pixels + start, expected + start, cut.width * 4))
+    }
+}
+
+fn wide_box(w: *c.Window, extent: i64, mode: i64) -> *u8 {
+    let box = c.rect(7 - extent, 0, extent, 13)
+    expect(c.clear(w, 0))
+    if mode == 0 { expect(c.fill(w, box, 0xffffff)) }
+    else if mode == 1 { expect(c.rounded(w, box, 3, 0xffffff)) }
+    else if mode == 2 { expect(c.stroke(w, box, 3, 1.5, 0xffffff)) }
+    else if mode == 3 {
+        var brush = c.solid(0xffffff)
+        brush.softness = 2.5
+        expect(c.paint(w, box, 3.0, brush))
+    } else { expect(c.fill(w, c.rect(0, 5, 17, extent), 0xffffff)) }
+    expect(c.present(w))
+    c.read_pixels(w)
+}
+
+// A distant side cannot fade the visible edge or change its corners and stroke.
+pub fn test_large_boxes() {
+    var w = zeroed(c.Window)
+    var reference = zeroed(c.Window)
+    expect(c.offscreen(&w, 17, 13) && c.offscreen(&reference, 17, 13))
+    defer c.close(&w)
+    defer c.close(&reference)
+    for scale in [150, 240, 480, 960] {
+        expect(c.resize_offscreen(&w, 17, 13, scale) && c.resize_offscreen(&reference, 17, 13, scale))
+        for mode in 0..5 {
+            let pixels = wide_box(&w, 1048576, mode)
+            let expected = wide_box(&reference, 64, mode)
+            expect(pixels != null && expected != null)
+            compare_pixels(pixels, expected, w.pixels_w * w.pixels_h * 4)
+        }
+    }
+}
+
+// Zooming into a texture or gradient keeps its original sampling coordinates.
+pub fn test_large_sources() {
+    var w = zeroed(c.Window)
+    expect(c.offscreen(&w, 17, 13))
+    defer c.close(&w)
+    var rgba = [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8]
+    let image = c.image_rgba(&w, 3, 1, &rgba[0], rgba.len)
+    expect(c.valid_image(&w, image))
+    let extent = 1048576
+    let gradient = c.rect(0, -extent * 3 / 4, 17, extent)
+    for scale in [150, 240, 480, 960] {
+        expect(c.resize_offscreen(&w, 17, 13, scale) && c.clear(&w, 0))
+        expect(c.paint(&w, gradient, 0.0, c.gradient(0xff0000, 0x0000ff)))
+        expect(c.image(&w, image, c.rect(7 - extent, 0, extent, 13)) && c.present(&w))
+        let pixels = c.read_pixels(&w)
+        expect(pixels != null)
+        let edge = c.scaled(7, scale)
+        for y in [0, w.pixels_h - 1] {
+            let row = pixels + y * w.pixels_w * 4
+            // Only the last blue texel reaches the window. The rest is 75% blue.
+            for x in [0, edge - 1] {
+                expect_equal(row[x * 4] as i64, 255)
+                expect_equal(row[x * 4 + 2] as i64, 0)
+            }
+            expect_equal(row[edge * 4] as i64, 191)
+            expect_equal(row[edge * 4 + 2] as i64, 64)
+        }
+    }
+    expect(c.free_image(&w, image))
+}
+
 // Render quads, validate clip and image bounds and export when supported.
 pub fn test_gpu(ctx: *Context) { jihoop(ctx, ["run", "--offline", "tests/gpu.jhp"]) }
