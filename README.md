@@ -49,6 +49,10 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   background changes. Omit all calls for a full repaint. A zero-sized box
   explicitly declares no change. Out-of-range coordinates fail. Clipping,
   outward rounding and conservative merging happen in device pixels.
+- A clip may extend beyond the window, for example around a long scrolling
+  view. Origins can range from −1,048,576 to 1,048,576 and each extent can
+  reach 1,048,576 **logical** pixels at any scale. `round_clip` keeps the
+  corners of the original rectangle as the view scrolls.
 - Each output remembers what it missed while another slot was in use. New
   slots and resizes repaint in full. After a failed submission the next
   frame starts fresh. The compositor receives only the visible change.
@@ -85,7 +89,7 @@ Do not forward both events as input to the same application.
 ```sh
 jihoop test --list
 jihoop test damage wayland/dual wayland/damage
-jihoop test render/regions render/upload
+jihoop test render/regions render/scaled_clips render/upload
 ```
 
 The last command needs Vulkan. Optional `abi/layout` needs a C compiler and

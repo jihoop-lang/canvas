@@ -49,6 +49,37 @@ pub fn test_regions() {
     c.close(&w)
 }
 
+fn nested(w: *c.Window, span: i64, color: i64, partial: bool) -> bool {
+    if !c.clear(w, 0x102030) ||
+        !c.round_clip(w, c.rect(4, 3, span, span), 4) ||
+        !c.clip(w, c.rect(23 - span, 14 - span, span, span)) ||
+        !c.fill(w, c.rect(0, 0, w.width, w.height), color) ||
+        !c.unclip(w) || !c.unclip(w) { return false }
+    if partial && !c.damage(w, c.rect(4, 3, 19, 11)) { return false }
+    c.present(w)
+}
+
+// A large scrolled clip must paint the same pixels as its smaller on-screen equivalent.
+pub fn test_scaled_clips() {
+    var w = zeroed(c.Window)
+    var reference = zeroed(c.Window)
+    expect(c.offscreen(&w, 29, 17) && c.offscreen(&reference, 29, 17))
+    defer c.close(&w)
+    defer c.close(&reference)
+    for scale in [120, 150, 240, 960] {
+        expect(c.resize_offscreen(&w, 29, 17, scale) && c.resize_offscreen(&reference, 29, 17, scale))
+        for i, color in [0xef6b42, 0xaabbcc] {
+            expect(nested(&w, 1048576, color, true) && nested(&reference, 40, color, false))
+            let pixels = c.read_pixels(&w) as *u32
+            expect(pixels != null)
+            expect_equal(pixels[c.scaled(9, scale) * w.pixels_w + c.scaled(10, scale)], (0xff000000 | color) as u32)
+            expect_equal(pixels[0], 0xff102030u32)
+            expect_equal(c.stats(&w).full, i == 0)
+            expect(equal_bytes(c.read_pixels(&w), c.read_pixels(&reference), w.pixels_w * w.pixels_h * 4))
+        }
+    }
+}
+
 // Replace two rows of a live BGRA texture and keep all other texels unchanged.
 pub fn test_upload() {
     var w = zeroed(c.Window)

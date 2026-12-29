@@ -57,14 +57,18 @@ pub fn round_clip(w: *Window, bounds: Rect, radius: i64) -> bool {
     let depth = w.depth
     if !w.drawing || depth < 0 || depth >= w.clips.len - 1 || !bounded(bounds) ||
        radius < 0 || radius > 1048576 || (radius > 0 && w.cuts[depth].radius > 0.0f32) { return false }
-    let outer = physical(bounds, w.scale)
-    w.clips[depth + 1] = intersect(w.clips[depth], outer)
+    // intersect validates coordinates in logical units. Clip to the window
+    // before scaling so a large scroll extent cannot exceed that limit.
+    let visible = intersect(bounds, rect(0, 0, w.width, w.height))
+    w.clips[depth + 1] = intersect(w.clips[depth], physical(visible, w.scale))
     w.depth = depth + 1
     w.clip_id += 1
     if radius == 0 {
         w.cuts[depth + 1] = w.cuts[depth]
         return true
     }
+    // The original corners stay put even when only one is on screen.
+    let outer = physical(bounds, w.scale)
     let hx = outer.width as f32 * 0.5f32
     let hy = outer.height as f32 * 0.5f32
     var r = (radius * w.scale) as f32 / 120.0f32
