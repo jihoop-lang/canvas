@@ -5,6 +5,7 @@ import std.io { print_int, print, println, put }
 
 const COLS = 12
 const ROWS = 8
+const KEY_F11 = 87 // Linux evdev, using the default Key/Scan input mode.
 
 fn tile(w: *c.Window, i: i64) -> c.Rect {
     let cw = w.width / (COLS + 1)
@@ -53,9 +54,17 @@ fn run(w: *c.Window, demo: bool) -> i64 {
             c.Failed => { return 3 }
             c.Quit => { return 0 }
             c.Key(key) => {
-                if key == 27 { return 0 }
+                if key == 27 {
+                    if !w.fullscreen { return 0 }
+                    if !c.set_fullscreen(w, false) { return 2 }
+                }
                 if key == c.LEFT { next = (current + COLS * ROWS - 1) % (COLS * ROWS) }
                 if key == c.RIGHT || key == 32 { next = (current + 1) % (COLS * ROWS) }
+                if key == c.UP { next = (current + COLS * (ROWS - 1)) % (COLS * ROWS) }
+                if key == c.DOWN { next = (current + COLS) % (COLS * ROWS) }
+            }
+            c.Scan(code, down) => {
+                if code == KEY_F11 && down && !c.set_fullscreen(w, !w.fullscreen) { return 2 }
             }
             c.Redraw => { repaint = true }
             c.Motion(x, y) => { next = select(w, current, x, y) }

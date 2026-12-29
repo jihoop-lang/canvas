@@ -109,12 +109,45 @@ fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
     true
 }
 
+// Several xdg_toplevel.configure events can precede a single surface
+// configure. Only the last proposal takes effect when its serial arrives.
+fn propose(s: *Display, p: *u32, size: i64) -> bool {
+    if size < 12 || p[0] > 8192 || p[1] > 8192 || p[2] as i64 != size - 12 { return false }
+    var fullscreen = false
+    var maximized = false
+    for i in 3..size / 4 {
+        if p[i] == 1 { maximized = true }
+        if p[i] == 2 { fullscreen = true }
+    }
+    // A zero on either axis leaves that dimension to the client. Keep
+    // normal and maximized sizes separate across a fullscreen round trip.
+    var previous = Extent { width: s.width, height: s.height }
+    if !fullscreen && !maximized && (s.fullscreen || s.maximized) && s.normal_size.width > 0 {
+        previous = s.normal_size
+    } else if !fullscreen && maximized && s.fullscreen && s.maximized_size.width > 0 {
+        previous = s.maximized_size
+    }
+    s.next_width = if p[0] == 0 { previous.width } else { p[0] as i64 }
+    s.next_height = if p[1] == 0 { previous.height } else { p[1] as i64 }
+    s.next_fullscreen = fullscreen
+    s.next_maximized = maximized
+    true
+}
+
 fn configure(s: *Display, serial: i64) -> bool {
     if !request(s, s.shell, 4, [serial]) { return false }
-    let changed = s.next_width != s.width || s.next_height != s.height
+    let changed = s.next_width != s.width || s.next_height != s.height ||
+                  s.next_fullscreen != s.fullscreen || s.next_maximized != s.maximized
     if s.next_width > 0 && s.next_height > 0 {
+        if !s.fullscreen {
+            let previous = Extent { width: s.width, height: s.height }
+            if s.maximized { s.maximized_size = previous }
+            else { s.normal_size = previous }
+        }
         s.width = s.next_width
         s.height = s.next_height
+        s.fullscreen = s.next_fullscreen
+        s.maximized = s.next_maximized
     }
     if s.configured && changed { events.push(&s.events, events.Redraw) }
     s.configured = true
@@ -162,11 +195,8 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
     } else if id == s.shell && op == 0 {
         return size == 4 && configure(s, p[0] as i64)
     } else if id == s.toplevel {
-        if op == 0 {
-            if size < 12 || p[0] > 8192 || p[1] > 8192 { return false }
-            s.next_width = if p[0] == 0 { s.width } else { p[0] as i64 }
-            s.next_height = if p[1] == 0 { s.height } else { p[1] as i64 }
-        } else if op == 1 {
+        if op == 0 { return propose(s, p, size) }
+        if op == 1 {
             s.quit = true
             events.push(&s.events, events.Quit)
         }

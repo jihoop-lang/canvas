@@ -11,7 +11,8 @@ text and widgets. Jway runs the display server.
 
 With Jihoop 0.26.0 on Linux and a Vulkan 1.1 driver, run the commands below.
 The interactive example also needs a Wayland session. Move the pointer over
-the tiles, use the arrow keys or Space, and press Escape to quit.
+the tiles or use the arrow keys or Space. F11 toggles fullscreen. Escape
+leaves fullscreen or quits from a window.
 
 ```sh
 jihoop build
@@ -38,6 +39,17 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 ```
 
 ## Drawing and presentation
+
+On Wayland, call `set_fullscreen(w, on)`, `set_maximized(w, on)` or
+`request_minimize(w)` on an open window. A true result means the request
+was sent. The compositor decides whether to grant it. Closed and offscreen
+windows return false.
+
+Read `w.fullscreen` and `w.maximized` after `open` and on `Redraw`. These
+flags reflect the compositor's latest configuration. Both can be true.
+Changes trigger `Redraw` even at the same size. When restoring a window,
+Canvas uses the previous size for each dimension the compositor leaves
+unspecified. Wayland does not report whether a window is minimized.
 
 - Start with a zeroed `Window`. Call `open` or `offscreen`, then `clear`,
   describe the complete scene and `present`. Pair each `clip` or `round_clip`

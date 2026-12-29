@@ -29,6 +29,7 @@ pub struct Stats {
 
 pub struct Window {
     width: i64, height: i64, scale: i64, pixels_w: i64, pixels_h: i64
+    fullscreen: bool, maximized: bool
     arena: *mem.Arena, wayland: wl.Display
     renderer: gpu.Renderer, outputs: [2]gpu.Output, readback: gpu.Output
     masks: Masks, frame: gpu.Frame, capacity: i64, reserved: i64
@@ -75,7 +76,11 @@ fn size(w: *Window, width: i64, height: i64, scale: i64) -> bool {
 }
 
 fn dimensions(w: *Window) -> bool {
-    size(w, w.wayland.width, w.wayland.height, w.wayland.scale)
+    let s = &w.wayland
+    if !size(w, s.width, s.height, s.scale) { return false }
+    w.fullscreen = s.fullscreen
+    w.maximized = s.maximized
+    true
 }
 
 fn start(w: *Window, title: *u8, entries: **u8, side: i64) -> bool {
@@ -218,6 +223,21 @@ pub fn wait(w: *Window) -> events.Event { poll(w, -1) }
 // a drag area and call this in response to a pointer press.
 pub fn begin_move(w: *Window) -> bool {
     w.wayland.configured && wl.move(&w.wayland)
+}
+
+// These requests are asynchronous. Read fullscreen and maximized after
+// Redraw to learn the compositor's decision, including external changes.
+pub fn set_fullscreen(w: *Window, on: bool) -> bool {
+    w != null && wl.set_fullscreen(&w.wayland, on)
+}
+
+pub fn set_maximized(w: *Window, on: bool) -> bool {
+    w != null && wl.set_maximized(&w.wayland, on)
+}
+
+// xdg-shell has no corresponding unminimize request or minimized state.
+pub fn request_minimize(w: *Window) -> bool {
+    w != null && wl.request_minimize(&w.wayland)
 }
 
 // Declare changes to the visible frame, independently of the selected slot.

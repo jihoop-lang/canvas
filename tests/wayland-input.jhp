@@ -275,6 +275,115 @@ pub fn test_stride() -> i64 {
     0
 }
 
+fn commit_size(w: *ui.Window, fd: i64, serial: u32) -> ui.Event {
+    var packet: [3]u32 = [10, 0x000c0000, serial]
+    expect(send(fd, &packet, -1))
+    let event = ui.poll(w, 40)
+    var ack = zeroed([3]u32)
+    expect(read_exact(fd, &ack as *u8, 12))
+    expect(ack[0] == 10 && ack[1] == 0x000c0004 && ack[2] == serial)
+    event
+}
+
+// Restore the prior maximized and windowed sizes when the compositor leaves dimensions to the client.
+pub fn test_restore_size() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0)
+    w.wayland.shell = 10
+    w.wayland.toplevel = 11
+    var large: [6]u32 = [11, 0x00180000, 1200, 900, 4, 1]
+    var full: [7]u32 = [11, 0x001c0000, 1920, 1080, 8, 1, 2]
+    var normal: [5]u32 = [11, 0x00140000, 0, 0, 0]
+    expect(send(fd, &large, -1) && idle(&w))
+    expect(w.width == 640 && !w.maximized)
+    commit_size(&w, fd, 21)
+    expect(w.width == 1200 && w.maximized && !w.fullscreen)
+    expect(send(fd, &full, -1))
+    commit_size(&w, fd, 22)
+    expect(w.width == 1920 && w.maximized && w.fullscreen)
+    large[2] = 0
+    large[3] = 0
+    expect(send(fd, &large, -1))
+    commit_size(&w, fd, 23)
+    expect_equal(w.width, 1200)
+    expect_equal(w.height, 900)
+    expect(w.maximized && !w.fullscreen)
+    expect(send(fd, &normal, -1))
+    commit_size(&w, fd, 24)
+    expect_equal(w.width, 640)
+    expect_equal(w.height, 480)
+    expect(!w.maximized && !w.fullscreen)
+
+    // A later ordinary resize becomes the new restoration point. An
+    // explicit dimension still wins on either axis independently.
+    normal[2] = 833
+    normal[3] = 611
+    expect(send(fd, &normal, -1))
+    commit_size(&w, fd, 25)
+    full[5] = 4
+    expect(send(fd, &full, -1))
+    commit_size(&w, fd, 26)
+    expect(!w.maximized && w.fullscreen)
+    normal[2] = 0
+    normal[3] = 559
+    expect(send(fd, &normal, -1))
+    commit_size(&w, fd, 27)
+    expect_equal(w.width, 833)
+    expect_equal(w.height, 559)
+}
+
+// Apply only the final proposal at xdg_surface.configure. Report state changes at a fixed size.
+pub fn test_window_state() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0)
+    w.wayland.shell = 10
+    w.wayland.toplevel = 11
+    var large: [6]u32 = [11, 0x00180000, 1200, 900, 4, 1]
+    var same: [8]u32 = [11, 0x00200000, 640, 480, 12, 4, 2, 41]
+    expect(send(fd, &large, -1) && send(fd, &same, -1) && idle(&w))
+    expect(!w.maximized && !w.fullscreen)
+    expect(match commit_size(&w, fd, 100) { ui.Redraw => true, _ => false })
+    expect(w.fullscreen && !w.maximized && w.width == 640 && w.height == 480)
+    same[5] = 3
+    expect(send(fd, &same, -1))
+    expect(match commit_size(&w, fd, 101) { ui.Timeout => true, _ => false })
+    same[6] = 1
+    expect(send(fd, &same, -1))
+    expect(match commit_size(&w, fd, 102) { ui.Redraw => true, _ => false })
+    expect(w.maximized && !w.fullscreen)
+    same[4] = 8
+    expect(send(fd, &same, -1))
+    expect(match ui.poll(&w, 40) { ui.Failed => true, _ => false })
+    expect(w.maximized && !w.fullscreen)
+}
+
+// Window requests send the xdg-shell payload without predicting the compositor's decision.
+pub fn test_window_requests() {
+    var w = zeroed(ui.Window)
+    expect(!ui.request_minimize(null) && !ui.set_maximized(&w, true) && !ui.set_fullscreen(&w, true))
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && !ui.request_minimize(&w))
+    w.wayland.toplevel = 11
+    expect(ui.set_fullscreen(&w, true) && !w.fullscreen)
+    expect(ui.set_fullscreen(&w, false))
+    expect(ui.set_maximized(&w, true) && !w.maximized)
+    expect(ui.set_maximized(&w, false) && ui.request_minimize(&w))
+    let expected: [11]u32 = [11, 0x000c000b, 0, 11, 0x0008000c, 11, 0x00080009, 11, 0x0008000a, 11, 0x0008000d]
+    var got = zeroed([11]u32)
+    expect(read_exact(fd, &got as *u8, size_of([11]u32)))
+    for i, word in expected { expect_equal(got[i], word) }
+    ui.close(&w)
+    expect(!ui.set_fullscreen(&w, true) && !ui.set_maximized(&w, false) && !ui.request_minimize(&w))
+}
+
 // Forward physical transitions and exactly one translated keystroke per press.
 pub fn test_dual() {
     var w = zeroed(ui.Window)

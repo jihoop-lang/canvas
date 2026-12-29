@@ -10,8 +10,9 @@ Wayland 클라이언트입니다. 도형과 클리핑, 텍스처, 입력, 화면
 ## 실행
 
 Linux에 Jihoop 0.26.0과 Vulkan 1.1 드라이버를 준비하세요. 대화형 예제에는
-Wayland 세션도 필요합니다. 포인터나 방향키, Space로 강조한 타일을 옮기고
-Escape로 종료합니다.
+Wayland 세션도 필요합니다. 포인터나 방향키, Space로 강조한 타일을 옮기세요.
+F11로 전체 화면을 전환합니다. Escape를 누르면 전체 화면에서 창으로 돌아오고
+창에서 누르면 종료합니다.
 
 ```sh
 jihoop build
@@ -38,6 +39,17 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 ```
 
 ## 그리기와 출력
+
+Wayland에서 열린 창에 `set_fullscreen(w, on)`, `set_maximized(w, on)`,
+`request_minimize(w)`를 호출할 수 있습니다. true를 반환하면 요청을 보낸
+것입니다. 적용 여부는 컴포지터가 결정합니다. 닫힌 창과 오프스크린 창에서는
+false를 반환합니다.
+
+`open` 직후와 `Redraw`를 받을 때 `w.fullscreen`과 `w.maximized`를 확인하세요.
+두 값은 컴포지터가 마지막으로 확정한 상태이며 동시에 true일 수 있습니다.
+창 크기가 그대로여도 두 값 중 하나가 바뀌면 `Redraw`가 발생합니다. 창을
+복원할 때 컴포지터가 너비나 높이를 지정하지 않으면 해당 방향의 이전 크기를
+사용합니다. Wayland는 창의 최소화 여부를 알려 주지 않습니다.
 
 - 0으로 초기화한 `Window`를 `open` 또는 `offscreen`으로 열고 `clear` 뒤에
   장면 전체를 기술한 다음 `present`로 출력합니다. `clip`과 `round_clip`은
