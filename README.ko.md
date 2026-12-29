@@ -78,6 +78,10 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 변환 가능한 키의 `Stroke`를 받습니다. 키 반복에는 `Stroke`만 옵니다. 한 앱에
 두 이벤트를 모두 같은 입력으로 전달하지 마세요.
 
+입력 이벤트를 처리할 때 `modifiers(w)`로 그 시점의 `SHIFT`, `CTRL`, `ALT`,
+`SUPER` 상태를 확인하세요. 예를 들어 Shift를 누른 채 클릭하고 Canvas가
+출력 버퍼를 기다리는 동안 키를 떼더라도 해당 클릭에는 `SHIFT`가 남습니다.
+
 ## 검사
 
 ```sh

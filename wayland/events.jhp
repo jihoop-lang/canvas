@@ -99,7 +99,7 @@ fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
     } else if code == 4 {
         if bytes < 20 { return false }
         s.masks = [p[1], p[2], p[3], p[4]]
-        keys.update(&s.keys, p[1], p[2], p[3], p[4])
+        apply_modifiers(s)
     } else if code == 5 {
         if bytes != 8 { return false }
         s.keys.rate = if p[0] > 1000 { 1000 } else { p[0] as i64 }

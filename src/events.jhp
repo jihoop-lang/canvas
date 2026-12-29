@@ -56,6 +56,8 @@ pub fn key(code: i64, down: bool, shift: bool) -> Event {
 // only consecutive pointer positions or consecutive redraw requests.
 pub struct Queue {
     entries: [256]Event, strings: [256]*mem.Buffer, head: i64, count: i64, lost: bool
+    // A buffer wait may read a modifier release before delivering the click.
+    modifiers: [256]u8, incoming_modifiers: i64, delivered_modifiers: i64
 }
 
 pub const TEXT_LIMIT = 65536
@@ -99,20 +101,22 @@ fn mergeable(e: Event) -> i64 {
 
 pub fn push(q: *Queue, e: Event) {
     let kind = mergeable(e)
-    let index = (q.head + q.count) & 255
+    var index = (q.head + q.count) & 255
     if kind != 0 && q.count > 0 && mergeable(q.entries[(index + 255) & 255]) == kind {
-        q.entries[(index + 255) & 255] = e
-        return
+        index = (index + 255) & 255
+    } else {
+        if q.count == 256 { q.lost = true; return }
+        q.count += 1
     }
-    if q.count == 256 { q.lost = true; return }
     q.entries[index] = e
-    q.count += 1
+    q.modifiers[index] = q.incoming_modifiers as u8
 }
 
 pub fn pop(q: *Queue) -> Event {
     if q.lost { return Failed }
-    if q.count == 0 { return Timeout }
+    if q.count == 0 { q.delivered_modifiers = q.incoming_modifiers; return Timeout }
     let e = q.entries[q.head & 255]
+    q.delivered_modifiers = q.modifiers[q.head & 255] as i64
     q.head = (q.head + 1) & 255
     q.count -= 1
     e

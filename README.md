@@ -80,6 +80,10 @@ physical presses and releases, or `enable_dual_keyboard` for `Scan` followed
 by a translated `Stroke` when one exists. Repeats only produce `Stroke`.
 Do not forward both events as input to the same application.
 
+Call `modifiers(w)` while handling an input event to get its `SHIFT`, `CTRL`,
+`ALT` and `SUPER` flags. For example, a Shift+click keeps its `SHIFT` flag
+even when the key is released while Canvas waits for a presentation buffer.
+
 ## Checks
 
 ```sh

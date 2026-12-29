@@ -157,7 +157,9 @@ pub fn text_cursor(w: *Window, cursor: Rect) -> bool {
     w.wayland.configured && wl.text_cursor(&w.wayland, cursor)
 }
 
-pub fn modifiers(w: *Window) -> i64 { w.wayland.keys.modifiers }
+// Return the flags for the input event just delivered, even if the display
+// read ahead while waiting for a buffer. An idle poll catches up to the seat.
+pub fn modifiers(w: *Window) -> i64 { w.wayland.events.delivered_modifiers }
 
 pub fn copy_text(w: *Window, data: *u8, bytes: i64) -> bool {
     w.wayland.configured && wl.copy_text(&w.wayland, data, bytes)

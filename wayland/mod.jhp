@@ -126,12 +126,17 @@ pub fn minimum(s: *Display, width: i64, height: i64) -> bool {
     request(s, s.toplevel, 8, [width, height])
 }
 
+fn apply_modifiers(s: *Display) {
+    keys.update(&s.keys, s.masks[0], s.masks[1], s.masks[2], s.masks[3])
+    s.events.incoming_modifiers = s.keys.modifiers
+}
+
 fn use_keymap(s: *Display) -> bool {
     if s.keymap_size == 0 { return true }
     let ok = keys.load(&s.keys, s.keymap, s.keymap_size)
     os_close(s.keymap)
     s.keymap_size = 0
-    keys.update(&s.keys, s.masks[0], s.masks[1], s.masks[2], s.masks[3])
+    apply_modifiers(s)
     return ok
 }
 
@@ -171,7 +176,7 @@ pub fn wait(s: *Display, timeout: i64) -> events.Event {
     while s.events.count == 0 {
         let status = dispatch(s, until)
         if status < 0 { return events.Failed }
-        if status == 0 { return events.Timeout }
+        if status == 0 { break }
     }
     events.pop(&s.events)
 }
