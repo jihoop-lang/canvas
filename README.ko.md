@@ -92,9 +92,17 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 `poll_with_fds`는 호출자 소유의 파일 디스크립터와 입력을 함께 기다립니다.
 문자 입력에는 `enable_keyboard`(libxkbcommon)와 선택적으로 `enable_text_input`을
 사용하세요. `Preedit`과 `Commit`은 따로 처리합니다. 물리 키를 전달할 때는
-`enable_raw_keyboard`를 씁니다. `enable_dual_keyboard`를 쓰면 `Scan`에 이어
-변환 가능한 키의 `Stroke`를 받습니다. 키 반복에는 `Stroke`만 옵니다. 한 앱에
-두 이벤트를 모두 같은 입력으로 전달하지 마세요.
+`enable_raw_keyboard`를 씁니다.
+
+Compose 표가 있으면 Canvas는 `LC_ALL`, `LC_CTYPE`, `LANG` 순서로 로캘을
+확인합니다. 미국 국제 키보드 배열에서 작은따옴표 키를 누른 다음 `e`를 누르면
+**é**에 해당하는 `Stroke`가 한 번 옵니다. 유니코드 코드 포인트가 여러 개인
+결과는 `Commit` 하나로 전달됩니다. 조합 도중 Esc나 Backspace를 누르거나
+클릭하거나 키보드 포커스를 잃으면 조합이 취소됩니다.
+
+`enable_dual_keyboard`를 쓰면 물리 키의 `Scan`에 이어 변환된 코드 포인트마다
+`Stroke`가 하나씩 옵니다. 이때 Compose 결과와 입력기의 `Commit`은 구분됩니다.
+키 반복에는 `Stroke`만 옵니다. 한 앱에 두 이벤트를 모두 같은 입력으로 전달하지 마세요.
 
 입력 이벤트를 처리할 때 `modifiers(w)`로 그 시점의 `SHIFT`, `CTRL`, `ALT`,
 `SUPER` 상태를 확인하세요. 예를 들어 Shift를 누른 채 클릭하고 Canvas가

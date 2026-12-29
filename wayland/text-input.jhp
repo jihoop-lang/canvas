@@ -60,6 +60,7 @@ fn text_event(s: *Display, op: i64, p: *u32, bytes: i64) -> bool {
     if op == 0 || op == 1 {
         if bytes != 4 { return false }
         if p[0] as i64 != s.surface { return true }
+        keys.cancel_compose(&s.keys)
         reset_text(t)
         t.entered = op == 0
         if t.visible { events.input_text(&s.events, s.arena, null, 0, true, 0, 0) }
@@ -72,6 +73,7 @@ fn text_event(s: *Display, op: i64, p: *u32, bytes: i64) -> bool {
     // We did not advertise support for editing surrounding text.
     if op == 4 { return bytes == 8 }
     if op != 5 || bytes != 4 { return false }
+    if t.commit.len > 0 || t.pending.len > 0 || t.visible { keys.cancel_compose(&s.keys) }
     events.input_text(&s.events, s.arena, t.commit.data, t.commit.len, false, 0, 0)
     if t.visible || t.pending.len > 0 {
         events.input_text(&s.events, s.arena, t.pending.data, t.pending.len, true, t.begin, t.end)

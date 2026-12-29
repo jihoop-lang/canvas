@@ -26,6 +26,7 @@ fn capabilities(s: *Display, caps: i64) -> bool {
         events.push(&s.events, events.Leave)
     }
     if (caps & 2) == 0 && s.keyboard != 0 {
+        keys.cancel_compose(&s.keys)
         bare(s, s.keyboard, 0)
         s.keyboard = 0
         leave_keyboard(s)
@@ -46,6 +47,8 @@ fn pointer_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
     } else if code == 3 {
         if bytes < 16 { return false }
         s.clip.serial = p[0] as i64
+        // A press can move text focus between fields in the same window.
+        if p[3] == 1 { keys.cancel_compose(&s.keys) }
         if p[2] == 0x110 {
             if p[3] == 1 {
                 s.press = p[0] as i64
@@ -72,6 +75,7 @@ fn shift_mask(key: i64) -> i64 {
 }
 
 fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
+    if code == 2 { keys.cancel_compose(&s.keys) }
     if code == 0 {
         if bytes < 8 { return false }
         let fd = stream.take_fd(&s.link)
@@ -105,7 +109,7 @@ fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
             if s.raw_keyboard { return true }
         }
         if s.keys.active {
-            keys.press(&s.keys, &s.events, key + 8, down, os_millis())
+            keys.press(&s.keys, &s.events, s.arena, s.dual_keyboard, key + 8, down, os_millis())
             return true
         }
         let mask = shift_mask(key)

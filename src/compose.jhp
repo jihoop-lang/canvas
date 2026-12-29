@@ -1,0 +1,67 @@
+// Compose is optional. Keep layout-aware keyboard input working when the
+// system has no Compose tables or its libxkbcommon predates this API.
+struct Compose {
+    locale: *u8, state: *u8, text: *mem.Buffer
+    feed: cfn(*u8, u32) -> i32, status: cfn(*u8) -> i32
+    symbol: cfn(*u8) -> u32, text_utf8: cfn(*u8, *u8, i64) -> i32
+    reset: cfn(*u8), release: cfn(*u8)
+}
+
+fn open_compose(k: *Keyboard, ctx: *u8) {
+    let c = &k.compose
+    var load: cfn(*u8, *u8, u32) -> *u8 = null
+    var drop: cfn(*u8) = null
+    if !ffi.bind(k.lib, "xkb_compose_table_new_from_locale", &load) ||
+        !ffi.bind(k.lib, "xkb_compose_table_unref", &drop) { return }
+    let table = load(ctx, if c.locale == null { "C" } else { c.locale }, 0)
+    if table == null { return }
+    attach_compose(k, table)
+    drop(table)
+}
+
+type Composition = Plain | Consumed | Combined(i64) | Sequence(*u8, i64)
+
+fn compose_key(k: *Keyboard, a: *mem.Arena, sym: u32) -> Composition {
+    let c = &k.compose
+    if c.state == null { return Plain }
+    if (k.modifiers & (e.CTRL | e.ALT | e.SUPER)) != 0 {
+        cancel_compose(k)
+        return Plain
+    }
+    if c.feed(c.state, sym) == 0 { return Plain }
+    let status = c.status(c.state)
+    if status == 0 { return Plain } // XKB_COMPOSE_NOTHING
+    if status == 1 { return Consumed } // XKB_COMPOSE_COMPOSING
+    defer cancel_compose(k)
+    if status != 2 {
+        // Escape and Backspace cancel the sequence. Other unmatched keys
+        // keep their ordinary meaning, including navigation and shortcuts.
+        if sym == 0xff1b || sym == 0xff08 { return Consumed }
+        return Plain
+    }
+    // A single scalar can follow the ordinary key repeat policy.
+    let n = c.text_utf8(c.state, null, 0) as i64
+    if n > 0 && n <= e.TEXT_LIMIT {
+        if c.text == null { c.text = mem.buffer(a) }
+        mem.reserve(c.text, n + 1)
+        let data = c.text.data
+        if c.text_utf8(c.state, data, n + 1) as i64 != n { return Consumed }
+        let cp = utf8.decode(data, n)
+        if cp.valid && cp.code != 0 && cp.width == n { return Combined(cp.code) }
+        return Sequence(data, n)
+    }
+    let code = translate(k, c.symbol(c.state) as i64)
+    if code == 0 { Consumed } else { Combined(code) }
+}
+
+// A nested compositor forwards scans and genuine IME commits to clients.
+// Its local translations must remain Strokes to avoid inserting text twice.
+fn compose_strokes(q: *e.Queue, data: *u8, n: i64, mods: i64) {
+    var i = 0
+    while i < n {
+        let cp = utf8.decode(data + i, n - i)
+        if !cp.valid || cp.code == 0 { return }
+        e.push(q, e.Stroke(cp.code, mods))
+        i += cp.width
+    }
+}

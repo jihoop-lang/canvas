@@ -1,0 +1,30 @@
+// Install a deterministic table before the compositor sends its keymap.
+// A user's XCompose file and the system locale data may differ.
+import "../src/keyboard.jhp" as keys
+import std.ffi
+import std.arena as mem
+
+pub fn compose_table(k: *keys.Keyboard, a: *mem.Arena) -> bool {
+    var context: cfn(u32) -> *u8 = null
+    var drop_context: cfn(*u8) = null
+    var parse: cfn(*u8, *u8, i64, *u8, u32, u32) -> *u8 = null
+    var drop: cfn(*u8) = null
+    if !keys.open(k) ||
+        !ffi.bind(k.lib, "xkb_context_new", &context) ||
+        !ffi.bind(k.lib, "xkb_context_unref", &drop_context) ||
+        !ffi.bind(k.lib, "xkb_compose_table_new_from_buffer", &parse) ||
+        !ffi.bind(k.lib, "xkb_compose_table_unref", &drop) { return false }
+    let text = mem.buffer(a)
+    mem.append_string(text, "<dead_acute> <e> : \"é\" eacute\n")
+    mem.append_string(text, "<dead_acute> <E> : \"É\" Eacute\n")
+    mem.append_string(text, "<dead_acute> <j> : \"j́\"\n")
+    mem.append_string(text, "<Multi_key> <o> <c> : \"©\" copyright\n")
+    let ctx = context(0)
+    if ctx == null { return false }
+    let table = parse(ctx, text.data, text.len, "C", 1, 0)
+    drop_context(ctx)
+    if table == null { return false }
+    let ok = keys.attach_compose(k, table)
+    drop(table)
+    ok
+}
