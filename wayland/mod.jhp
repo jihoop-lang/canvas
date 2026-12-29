@@ -184,25 +184,30 @@ pub fn acquire(s: *Display) -> i64 {
         // keep waiting for a real buffer release or connection failure.
         if dispatch(s, until) != 1 { return -1 }
     }
-    let index = if s.slots[s.next_slot].busy { 1 - s.next_slot } else { s.next_slot }
+    let next = s.next_slot & 1
+    let index = if s.slots[next].busy { 1 - next } else { next }
     s.next_slot = 1 - index
     index
 }
 
-fn available(s: *Display, index: i64, width: i64, height: i64) -> bool {
-    index >= 0 && index < 2 && !s.slots[index].busy && s.configured &&
-    width > 0 && height > 0 && width <= 8192 && height <= 8192
+fn available(s: *Display, index: i64, width: i64, height: i64) -> *Slot {
+    if index < 0 || index >= s.slots.len || s.slots[index].busy || !s.configured ||
+       width <= 0 || height <= 0 || width > 8192 || height > 8192 { return null }
+    &s.slots[index]
+}
+
+fn matches_slot(b: *Slot, width: i64, height: i64, dma: bool) -> bool {
+    b != null && b.id != 0 && b.width == width && b.height == height && b.dma == dma
 }
 
 pub fn matches(s: *Display, index: i64, width: i64, height: i64, dma: bool) -> bool {
-    if !available(s, index, width, height) { return false }
-    let b = &s.slots[index]
-    b.id != 0 && b.width == width && b.height == height && b.dma == dma
+    matches_slot(available(s, index, width, height), width, height, dma)
 }
 
 pub fn shared(s: *Display, index: i64, width: i64, height: i64) -> bool {
-    if !available(s, index, width, height) { return false }
-    if matches(s, index, width, height, false) { return true }
+    let b = available(s, index, width, height)
+    if b == null { return false }
+    if matches_slot(b, width, height, false) { return true }
     let size = width * height * 4
     let fd = os_memfd("jihoop-wl-shm")
     if fd < 0 { return false }
@@ -215,15 +220,16 @@ pub fn shared(s: *Display, index: i64, width: i64, height: i64) -> bool {
              request(s, pool, 0, [id, 0, width, height, width * 4, 1]) && bare(s, pool, 1)
     os_close(fd)
     if !ok { os_unmap(mapping as *u8, size); return false }
-    drop_slot(s, &s.slots[index])
-    s.slots[index] = Slot { id: id, width: width, height: height, mapping: mapping as *u8, dma: false, busy: false }
+    drop_slot(s, b)
+    *b = Slot { id: id, width: width, height: height, mapping: mapping as *u8, dma: false, busy: false }
     true
 }
 
 // Ask asynchronously so a compositor that cannot import this GPU's linear
 // buffer can reject it without terminating the Wayland connection.
 pub fn external(s: *Display, index: i64, width: i64, height: i64, stride: i64, fd: i64) -> bool {
-    if !s.linear || fd < 0 || !available(s, index, width, height) ||
+    let b = available(s, index, width, height)
+    if !s.linear || fd < 0 || b == null ||
        stride < width * 4 || stride > 0xffffffff || (stride & 3) != 0 { return false }
     s.created = 0
     s.params = allocate(s)
@@ -237,8 +243,8 @@ pub fn external(s: *Display, index: i64, width: i64, height: i64, stride: i64, f
     bare(s, s.params, 0)
     s.params = 0
     if s.created < 0 { s.linear = false; return false }
-    drop_slot(s, &s.slots[index])
-    s.slots[index] = Slot { id: s.created, width: width, height: height, mapping: null, dma: true, busy: false }
+    drop_slot(s, b)
+    *b = Slot { id: s.created, width: width, height: height, mapping: null, dma: true, busy: false }
     true
 }
 
@@ -246,41 +252,41 @@ pub fn present(s: *Display, index: i64, pixels: *u8, logical_width: i64, logical
                changes: *region.Region, repair: *region.Region) -> bool {
     if index < 0 || index > 1 || logical_width < 1 || logical_height < 1 { return false }
     let b = &s.slots[index]
-    if b.busy || b.id == 0 || !region.valid(changes, b.width, b.height) ||
-       !region.valid(repair, b.width, b.height) { return false }
+    let width = b.width
+    let height = b.height
+    if b.busy || b.id == 0 || width < 1 || height < 1 || !region.valid(changes, width, height) ||
+       !region.valid(repair, width, height) { return false }
     if !b.dma {
         if pixels == null || b.mapping == null { return false }
-        for i in 0..repair.count {
-            let r = repair.boxes[i]
-            let start = (r.y * b.width + r.x) * 4
-            if r.width == b.width {
+        for r in region.rectangles(repair) {
+            let start = (r.y * width + r.x) * 4
+            if r.width == width {
                 copy_bytes(b.mapping + start, pixels + start, r.width * r.height * 4)
             } else {
                 for y in 0..r.height {
-                    let offset = start + y * b.width * 4
+                    let offset = start + y * width * 4
                     copy_bytes(b.mapping + offset, pixels + offset, r.width * 4)
                 }
             }
         }
     }
     if s.viewport != 0 { request(s, s.viewport, 2, [logical_width, logical_height]); }
-    else if s.version >= 3 { request(s, s.surface, 8, [b.width / logical_width]); }
+    else if s.version >= 3 { request(s, s.surface, 8, [width / logical_width]); }
     if !request(s, s.surface, 1, [b.id, 0, 0]) { return false }
     // Keep explicit no-change commits distinct from clients that omit
     // damage altogether. The latter may rely on a full-copy fallback.
     if changes.count == 0 && !request(s, s.surface, if s.version >= 4 { 9 } else { 2 }, [0, 0, 0, 0]) {
         return false
     }
-    for i in 0..changes.count {
-        let r = changes.boxes[i]
+    for r in region.rectangles(changes) {
         if s.version >= 4 {
             if !request(s, s.surface, 9, [r.x, r.y, r.width, r.height]) { return false }
         } else {
             // Older compositors accept surface-local coordinates only.
-            let x = r.x * logical_width / b.width
-            let y = r.y * logical_height / b.height
-            let right = ((r.x + r.width) * logical_width + b.width - 1) / b.width
-            let bottom = ((r.y + r.height) * logical_height + b.height - 1) / b.height
+            let x = r.x * logical_width / width
+            let y = r.y * logical_height / height
+            let right = ((r.x + r.width) * logical_width + width - 1) / width
+            let bottom = ((r.y + r.height) * logical_height + height - 1) / height
             if !request(s, s.surface, 2, [x, y, right - x, bottom - y]) { return false }
         }
     }

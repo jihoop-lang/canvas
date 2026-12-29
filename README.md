@@ -9,7 +9,7 @@ text and widgets. Jway runs the display server.
 
 ## Try it
 
-With Jihoop 0.21.0 on Linux and a Vulkan 1.1 driver, run the commands below.
+With Jihoop 0.26.0 on Linux and a Vulkan 1.1 driver, run the commands below.
 The interactive example also needs a Wayland session. Move the pointer over
 the tiles, use the arrow keys or Space, and press Escape to quit.
 
@@ -23,7 +23,7 @@ For a dependency, add this entry to `dependencies()` in `project.jhp` and run
 `jihoop fetch`. [The tile example](examples/regions.jhp) shows a complete loop.
 
 ```jihoop
-git("canvas", "https://github.com/jihoop-lang/canvas.git", tag("v0.1.0")),
+git("canvas", "https://github.com/jihoop-lang/canvas.git", branch("main")),
 ```
 
 ```jihoop
@@ -58,7 +58,9 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   uploads since clear, excluding glyph masks. `frame_ns` measures elapsed time
   from clear to submission completion, including any buffer wait.
   `visible_damage(w)` and `buffer_repair(w)` return copies of the physical
-  rectangles used in that frame. Inspect `boxes[0..count]` on each result.
+  rectangles used in that frame. With `var region = c.visible_damage(w)`,
+  use `for box in c.rectangles(&region)` to visit the populated entries.
+  The slice borrows the region. Keep the region alive while iterating.
 - Use `upload_bgra` for allocation or resize. Before drawing a reused texture,
   call `upload_bgra_region` with a full tightly packed image and a rectangle
   in **source pixels**. Only that rectangle is uploaded. Never update a

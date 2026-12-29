@@ -112,7 +112,7 @@ pub fn push(q: *Queue, e: Event) {
 pub fn pop(q: *Queue) -> Event {
     if q.lost { return Failed }
     if q.count == 0 { return Timeout }
-    let e = q.entries[q.head]
+    let e = q.entries[q.head & 255]
     q.head = (q.head + 1) & 255
     q.count -= 1
     e

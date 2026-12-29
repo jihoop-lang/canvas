@@ -28,12 +28,13 @@ pub fn test_layout(ctx: *Context) {
             append(j, format(mem, f"println(size_of(vk.{name}))\nprintln(align_of(vk.{name}))\n"))
         }
         if name.len == 0 { continue }
+        var start = 0
         for i in 0..line.len {
-            if line[i] != ':' { continue }
-            var start = i
-            while start > 0 && member_byte(line[start - 1]) { start -= 1 }
-            if start == i { continue }
-            let member = line[start..i]
+            if member_byte(line[i]) { continue }
+            let first = start
+            start = i + 1
+            if line[i] != ':' || first >= i { continue }
+            let member = line[first..i]
             var field = member
             if (name == "DescriptorPoolSize" && member == "descriptorType") ||
                 (name == "PhysicalDeviceImageFormatInfo2" && member == "imageType") { field = "type" }

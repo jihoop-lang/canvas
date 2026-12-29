@@ -1,5 +1,5 @@
+import "../testing/descriptors.jhp" { close_fd, attach }
 import "../src/events.jhp" as e
-import std.socket_stream as stream
 import "../wayland/mod.jhp" as wl
 import libjihoop.socket
 import libjihoop.linux { os_read, os_close, os_write, PollFd, poll_fd, POLLIN, POLLHUP }
@@ -21,10 +21,12 @@ pub fn test_wayland() -> i64 {
     var fds = zeroed([2]i32)
     if socket.pair(&fds) != 0 { return 1 }
     let fd = fds[1] as i64
+    defer close_fd(fd)
     var s = zeroed(wl.Display)
     s.arena = mem.arena()
+    defer wl.close(&s)
     s.out = mem.alloc(s.arena, 4096)
-    if !stream.attach(s.arena, &s.link, fds[0] as i64, 64) { return 2 }
+    if !attach(&s, fds[0] as i64, 64) { return 2 }
     s.configured = true
     s.wm = 5
     s.shell = 6
@@ -82,8 +84,6 @@ pub fn test_wayland() -> i64 {
     if !sent(fd, &close) || !quit(wl.wait(&s, 1)) { return 17 }
     var bad: [2]u32 = [7, 0x70000]
     if !sent(fd, &bad) || !failed(wl.wait(&s, 1)) { return 18 }
-    wl.close(&s)
-    os_close(fd)
     0
 }
 
@@ -92,9 +92,11 @@ pub fn test_close() -> i64 {
     var fds = zeroed([2]i32)
     if socket.pair(&fds) != 0 { return 1 }
     let fd = fds[1] as i64
+    defer close_fd(fd)
     var s = zeroed(wl.Display)
     s.arena = mem.arena()
-    if !stream.attach(s.arena, &s.link, fds[0] as i64, 64) { return 2 }
+    defer wl.close(&s)
+    if !attach(&s, fds[0] as i64, 64) { return 2 }
     s.configured = true
     s.toplevel = 7
     s.slots[0].id = 20
@@ -113,8 +115,6 @@ pub fn test_close() -> i64 {
     s.slots[0].busy = true
     var bad: [2]u32 = [7, 0x70000]
     if !sent(fd, &bad) || wl.acquire(&s) != -1 { return 7 }
-    wl.close(&s)
-    os_close(fd)
     0
 }
 
@@ -124,11 +124,13 @@ pub fn test_raw() -> i64 {
     var fds = zeroed([2]i32)
     if ui.enable_raw_keyboard(&w) || socket.pair(&fds) != 0 { return 1 }
     w.arena = mem.arena()
+    defer close_fd(fds[1] as i64)
     let s = &w.wayland
     s.arena = mem.arena()
+    defer ui.close(&w)
     s.configured = true
     s.keyboard = 8
-    if !stream.attach(s.arena, &s.link, fds[0] as i64, 128) || !ui.enable_raw_keyboard(&w) ||
+    if !attach(s, fds[0] as i64, 128) || !ui.enable_raw_keyboard(&w) ||
        ui.enable_keyboard(&w) { return 2 }
     var keys: [6]u32 = [8, 0x00180003, 8, 21, 57, 1]
     var i = 0
@@ -141,8 +143,6 @@ pub fn test_raw() -> i64 {
         }
         i += 1
     }
-    ui.close(&w)
-    os_close(fds[1] as i64)
     0
 }
 
@@ -151,20 +151,23 @@ pub fn test_wake() -> i64 {
     var w = zeroed(ui.Window)
     var fds = zeroed([2]i32)
     var extra = zeroed([2]i32)
-    if socket.pair(&fds) != 0 || socket.pair(&extra) != 0 { return 1 }
+    if socket.pair(&fds) != 0 { return 1 }
     w.arena = mem.arena()
+    defer close_fd(fds[1] as i64)
     let s = &w.wayland
     s.arena = mem.arena()
+    defer ui.close(&w)
     s.configured = true
     s.width = 300
     s.height = 150
     s.scale = 120
     s.scale_object = 10
-    if !stream.attach(s.arena, &s.link, fds[0] as i64, 64) { return 2 }
+    if !attach(s, fds[0] as i64, 64) || socket.pair(&extra) != 0 { return 2 }
     // Split a preferred_scale event around a wake on a caller-owned socket.
     var packet: [3]u32 = [10, 0x000c0000, 180]
     let bytes = (&packet) as *u8
     let fd = extra[0] as i64
+    defer close_fd(fd)
     var watches = zeroed([32]PollFd)
     var index = 0
     while index < 31 { watches[index] = poll_fd(-1, 0); index += 1 }
@@ -184,8 +187,5 @@ pub fn test_wake() -> i64 {
         ui.Wake(i, mask) => { if i != 0 || (mask & POLLHUP) == 0 { return 9 } }
         _ => { return 10 }
     }
-    os_close(fd)
-    os_close(fds[1] as i64)
-    ui.close(&w)
     0
 }

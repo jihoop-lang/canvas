@@ -1,0 +1,15 @@
+import libjihoop.linux { os_close }
+import std.socket_stream as stream
+import "../wayland/mod.jhp" { Display }
+
+// Release the peer on every return, including failed fixture setup.
+pub fn close_fd(fd: i64) {
+    if fd >= 0 { os_close(fd); }
+}
+
+// Attach takes ownership even when stream setup fails.
+pub fn attach(display: *Display, fd: i64, capacity: i64) -> bool {
+    if stream.attach(display.arena, &display.link, fd, capacity) { return true }
+    close_fd(fd)
+    false
+}

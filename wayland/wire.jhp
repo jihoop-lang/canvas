@@ -3,9 +3,10 @@
 struct Header { object: u32, opcode: u16, size: u16 }
 
 fn allocate(s: *Display) -> i64 {
-    if s.free_count > 0 {
-        s.free_count -= 1
-        return s.free[s.free_count] as i64
+    let n = s.free_count
+    if n > 0 && n <= s.free.len {
+        s.free_count = n - 1
+        return s.free[n - 1] as i64
     }
     s.last += 1
     return s.last

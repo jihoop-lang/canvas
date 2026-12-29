@@ -4,6 +4,13 @@ import "coords.jhp" { Rect, rect, bounded, intersect }
 
 pub struct Region { count: i64, boxes: [16]Rect }
 
+// Borrow the occupied part of the array. A malformed count has no usable span.
+pub fn rectangles(r: *Region) -> []Rect {
+    let count = r.count
+    if count < 0 || count > r.boxes.len { return r.boxes[..0] }
+    r.boxes[..count]
+}
+
 fn bounds(a: Rect, b: Rect) -> Rect {
     let x = if a.x < b.x { a.x } else { b.x }
     let y = if a.y < b.y { a.y } else { b.y }
@@ -15,30 +22,33 @@ fn bounds(a: Rect, b: Rect) -> Rect {
 pub fn add(dst: *Region, box: Rect) {
     if box.width <= 0 || box.height <= 0 { return }
     var b = box
+    var count = dst.count
+    if count < 0 || count > dst.boxes.len { return }
     var i = 0
-    while i < dst.count {
+    while i < count {
         let old = dst.boxes[i]
         let combined = bounds(old, b)
         if intersect(old, b).width > 0 ||
            combined.width * combined.height <= b.width * b.height + old.width * old.height {
-            dst.count -= 1
-            dst.boxes[i] = dst.boxes[dst.count]
+            count -= 1
+            dst.boxes[i] = dst.boxes[count]
             b = combined
             i = 0
         } else { i += 1 }
     }
-    if dst.count == dst.boxes.len {
-        for j in 0..dst.count { b = bounds(b, dst.boxes[j]) }
-        dst.count = 0
+    if count == dst.boxes.len {
+        for old in dst.boxes { b = bounds(b, old) }
+        count = 0
     }
-    dst.boxes[dst.count] = b
-    dst.count += 1
+    dst.boxes[count] = b
+    dst.count = count + 1
 }
 
 pub fn valid(r: *Region, width: i64, height: i64) -> bool {
-    if r == null || r.count < 0 || r.count > r.boxes.len { return false }
-    for i in 0..r.count {
-        let b = r.boxes[i]
+    if r == null { return false }
+    let boxes = rectangles(r)
+    if boxes.len != r.count { return false }
+    for b in boxes {
         if !bounded(b) || b.x < 0 || b.y < 0 || b.width == 0 || b.height == 0 ||
            b.x + b.width > width || b.y + b.height > height { return false }
     }
@@ -46,12 +56,12 @@ pub fn valid(r: *Region, width: i64, height: i64) -> bool {
 }
 
 pub fn extend(dst: *Region, src: *Region) {
-    for i in 0..src.count { add(dst, src.boxes[i]) }
+    for b in rectangles(src) { add(dst, b) }
 }
 
 pub fn area(r: *Region) -> i64 {
     var pixels = 0
-    for i in 0..r.count { pixels += r.boxes[i].width * r.boxes[i].height }
+    for b in rectangles(r) { pixels += b.width * b.height }
     pixels
 }
 
@@ -80,13 +90,14 @@ pub fn convert(box: Rect, width: i64, height: i64, scale: i64) -> Rect {
 pub struct History { seen: [3]bool, stale: [3]Region, ready: bool }
 
 pub fn repair(h: *History, slot: i64, changes: *Region, width: i64, height: i64) -> Region {
-    if !h.seen[slot] { return whole(width, height) }
+    if slot < 0 || slot >= h.seen.len || !h.seen[slot] { return whole(width, height) }
     var r = h.stale[slot]
     extend(&r, changes)
     r
 }
 
 pub fn finish(h: *History, slot: i64, changes: *Region) {
+    if slot < 0 || slot >= h.seen.len { return }
     h.ready = true
     h.seen[slot] = true
     for i in 0..h.seen.len {

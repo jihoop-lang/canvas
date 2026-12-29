@@ -129,7 +129,7 @@ fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect) {
     d.cmdEndRenderPass(cmd)
 }
 
-fn present_copy(r: *Renderer, out: *Output, update: *areas.Region) {
+fn present_copy(r: *Renderer, out: *Output, boxes: []Rect) {
     var barrier = zeroed(vk.BufferMemoryBarrier)
     barrier.sType = 44
     barrier.buffer = out.storage.handle
@@ -144,8 +144,8 @@ fn present_copy(r: *Renderer, out: *Output, update: *areas.Region) {
         r.d.cmdPipelineBarrier(r.commands, 1, 0x1000, 0, 0, null, 1, &barrier, 0, null)
     }
     var copies = zeroed([16]vk.BufferImageCopy)
-    for i in 0..update.count {
-        let box = update.boxes[i]
+    for i in 0..boxes.len {
+        let box = boxes[i]
         var copy = region(box.width, box.height)
         copy.bufferOffset = (box.y * out.stride + box.x * 4) as u64
         copy.bufferRowLength = (out.stride / 4) as u32
@@ -154,7 +154,7 @@ fn present_copy(r: *Renderer, out: *Output, update: *areas.Region) {
         copies[i] = copy
     }
     r.d.cmdCopyImageToBuffer(r.commands, r.target.color.image, TRANSFER_SOURCE, out.storage.handle,
-                             update.count as u32, &copies[0])
+                             boxes.len as u32, &copies[0])
     barrier.srcAccessMask = 0x1000
     if out.dma {
         barrier.srcQueueFamilyIndex = r.family
@@ -175,7 +175,7 @@ fn begin(r: *Renderer) -> bool {
     check(r.d.beginCommandBuffer(r.commands, &start), "vkBeginCommandBuffer")
 }
 
-fn record(r: *Renderer, out: *Output, frame: *Frame, update: *areas.Region) -> bool {
+fn record(r: *Renderer, out: *Output, frame: *Frame, boxes: []Rect) -> bool {
     if !vertices(r, frame) || !begin(r) { return false }
     if frame.serial != r.serial {
         copy_bytes(r.upload.mapped, frame.atlas as *u8, frame.rows * r.side * 4)
@@ -185,11 +185,11 @@ fn record(r: *Renderer, out: *Output, frame: *Frame, update: *areas.Region) -> b
     if out.scanout.framebuffer != null {
         let image = out.scanout.color.image
         if out.external { ownership(r, image, true, TRANSFER_SOURCE, 0x400, 0x180) }
-        for i in 0..update.count { draw(r, &out.scanout, frame, update.boxes[i]) }
+        for box in boxes { draw(r, &out.scanout, frame, box) }
         ownership(r, image, false, TRANSFER_SOURCE, 0x400, 0x100)
     } else {
-        for i in 0..update.count { draw(r, &r.target, frame, update.boxes[i]) }
-        present_copy(r, out, update)
+        for box in boxes { draw(r, &r.target, frame, box) }
+        present_copy(r, out, boxes)
     }
     external_samples(r, frame, false)
     if !execute(r) { return false }

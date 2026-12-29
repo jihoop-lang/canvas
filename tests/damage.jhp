@@ -2,6 +2,39 @@ import "../src/region.jhp" as a
 import "../mod.jhp" as c
 import std.testing { expect, expect_equal }
 
+// Borrow just the occupied rectangles and reject counts outside the backing array.
+pub fn test_rectangles() {
+    var r = zeroed(c.Region)
+    expect_equal(c.rectangles(&r).len, 0)
+    for i in 0..r.boxes.len { a.add(&r, c.rect(4 * i, 0, 2, 3)) }
+    let boxes = c.rectangles(&r)
+    expect_equal(boxes.len, r.boxes.len)
+    for i, b in boxes { expect_equal(b.x, 4 * i) }
+    expect(a.valid(&r, 64, 3))
+    for invalid in [-1, r.boxes.len + 1] {
+        r.count = invalid
+        expect_equal(c.rectangles(&r).len, 0)
+        expect(!a.valid(&r, 64, 3))
+    }
+}
+
+// A full clip stack rejects one more entry and leaves its rounded ancestor intact.
+pub fn test_clips() {
+    var w = zeroed(c.Window)
+    w.scale = 120
+    w.drawing = true
+    let box = c.rect(0, 0, 40, 40)
+    w.clips[0] = box
+    expect(c.round_clip(&w, box, 3))
+    for i in 2..w.clips.len { expect(c.clip(&w, box)) }
+    expect(!c.clip(&w, box))
+    expect_equal(w.depth, w.clips.len - 1)
+    for i in 2..w.clips.len { expect(c.unclip(&w)) }
+    expect(!c.round_clip(&w, box, 4))
+    expect(c.unclip(&w) && !c.unclip(&w))
+    expect(c.round_clip(&w, box, 4))
+}
+
 // Round outwards at fractional scale, clipping before and after the target.
 pub fn test_scale() {
     let b = a.convert(c.rect(1, 3, 2, 4), 12, 10, 150)

@@ -49,39 +49,39 @@ pub fn clear(w: *Window, rgb: i64) -> bool {
     true
 }
 
-pub fn clip(w: *Window, bounds: Rect) -> bool {
-    if !w.drawing || w.depth >= 31 || !bounded(bounds) { return false }
-    let next = intersect(w.clips[w.depth], physical(bounds, w.scale))
-    w.cuts[w.depth + 1] = w.cuts[w.depth]
-    w.depth += 1
-    w.clip_id += 1
-    w.clips[w.depth] = next
-    true
-}
+pub fn clip(w: *Window, bounds: Rect) -> bool { round_clip(w, bounds, 0) }
 
 // One rounded ancestor may contain further rectangular clips. Intersecting
 // two rounded masks needs a second distance function, so reject that case.
 pub fn round_clip(w: *Window, bounds: Rect, radius: i64) -> bool {
-    if radius == 0 { return clip(w, bounds) }
-    if radius < 0 || radius > 1048576 || w.cuts[w.depth].radius > 0.0f32 || !clip(w, bounds) { return false }
+    let depth = w.depth
+    if !w.drawing || depth < 0 || depth >= w.clips.len - 1 || !bounded(bounds) ||
+       radius < 0 || radius > 1048576 || (radius > 0 && w.cuts[depth].radius > 0.0f32) { return false }
     let outer = physical(bounds, w.scale)
+    w.clips[depth + 1] = intersect(w.clips[depth], outer)
+    w.depth = depth + 1
+    w.clip_id += 1
+    if radius == 0 {
+        w.cuts[depth + 1] = w.cuts[depth]
+        return true
+    }
     let hx = outer.width as f32 * 0.5f32
     let hy = outer.height as f32 * 0.5f32
     var r = (radius * w.scale) as f32 / 120.0f32
     if r > hx { r = hx }
     if r > hy { r = hy }
-    w.cuts[w.depth] = gpu.Cut { bounds: f32x4(outer.x as f32 + hx, outer.y as f32 + hy, hx, hy), limits: f32x4(0.0), radius: r }
+    w.cuts[depth + 1] = gpu.Cut { bounds: f32x4(outer.x as f32 + hx, outer.y as f32 + hy, hx, hy), limits: f32x4(0.0), radius: r }
     true
 }
 
 pub fn unclip(w: *Window) -> bool {
-    if !w.drawing || w.depth == 0 { return false }
+    if !w.drawing || w.depth <= 0 || w.depth >= w.clips.len { return false }
     w.depth -= 1
     w.clip_id += 1
     true
 }
 
-fn batch(w: *Window, clip: Rect, source: Source) -> *gpu.Batch {
+fn batch(w: *Window, clip: Rect, depth: i64, source: Source) -> *gpu.Batch {
     let f = &w.frame
     if f.groups > 0 {
         let last = f.batches + (f.groups - 1)
@@ -95,7 +95,7 @@ fn batch(w: *Window, clip: Rect, source: Source) -> *gpu.Batch {
     reserve_array(gpu.Batch, w.arena, &f.batches, f.groups, &w.reserved, f.groups + 1)
     let result = f.batches + f.groups
     *result = gpu.Batch { x: clip.x, y: clip.y, width: clip.width, height: clip.height, first: f.count, count: 0,
-                          cut: w.cuts[w.depth], clip_id: w.clip_id, slot: source.slot }
+                          cut: w.cuts[depth], clip_id: w.clip_id, slot: source.slot }
     result.cut.limits = source.limits
     f.groups += 1
     result
@@ -103,13 +103,13 @@ fn batch(w: *Window, clip: Rect, source: Source) -> *gpu.Batch {
 
 // Convert an affine pixel frame into Vulkan NDC. A single instanced draw
 // handles each consecutive run of primitives with the same clip and texture region.
-fn push(w: *Window, basis: f32x4, extra: f32x4, source: Source, shape: f32x4, brush: Paint) -> bool {
-    let clip = w.clips[w.depth]
+fn push(w: *Window, depth: i64, basis: f32x4, extra: f32x4, source: Source, shape: f32x4, brush: Paint) -> bool {
+    let clip = w.clips[depth]
     if clip.width == 0 || clip.height == 0 { return true }
     let f = &w.frame
     if f.count >= 1048576 { return false }
     reserve_array(gpu.Quad, w.arena, &f.quads, f.count, &w.capacity, f.count + 1)
-    let b = batch(w, clip, source)
+    let b = batch(w, clip, depth, source)
     let sx = 2.0f32 / w.pixels_w as f32
     let sy = 2.0f32 / w.pixels_h as f32
     let q = f.quads + f.count
@@ -139,7 +139,9 @@ fn box(w: *Window, r: Rect, radius: f32, source: Source, brush: Paint) -> bool {
     let y = r.y - padding
     let width = r.width + 2 * padding
     let height = r.height + 2 * padding
-    let clip = w.clips[w.depth]
+    let depth = w.depth
+    if depth < 0 || depth >= w.clips.len { return false }
+    let clip = w.clips[depth]
     if r.width <= 0 || r.height <= 0 || x >= clip.x + clip.width || y >= clip.y + clip.height ||
        x + width <= clip.x || y + height <= clip.y { return true }
     let half_w = r.width as f32 * 0.5f32
@@ -151,7 +153,7 @@ fn box(w: *Window, r: Rect, radius: f32, source: Source, brush: Paint) -> bool {
     if stroke == 0.0f32 { stroke = half_w + half_h + soft }
     let frame = f32x4(x as f32, y as f32, width as f32, 0.0)
     let effect = f32x4(0.0, height as f32, soft, padding as f32)
-    push(w, frame, effect, source, f32x4(half_w, half_h, corner, stroke), brush)
+    push(w, depth, frame, effect, source, f32x4(half_w, half_h, corner, stroke), brush)
 }
 
 pub fn paint(w: *Window, bounds: Rect, radius: f32, brush: Paint) -> bool {
@@ -190,7 +192,8 @@ pub fn picture(w: *Window, bounds: Rect, slot: i64, uv: f32x4, limits: f32x4) ->
 
 // A rotated capsule gives the line its two antialiased round end caps.
 pub fn line(w: *Window, x0: i64, y0: i64, x1: i64, y1: i64, thickness: f32, color: i64) -> bool {
-    if !w.drawing || !(thickness > 0.0f32 && thickness <= 4096.0f32) ||
+    let depth = w.depth
+    if !w.drawing || depth < 0 || depth >= w.clips.len || !(thickness > 0.0f32 && thickness <= 4096.0f32) ||
        !bounded(rect(x0, y0, 0, 0)) || !bounded(rect(x1, y1, 0, 0)) { return false }
     let scale = w.scale as f32 / 120.0f32
     let dx = (x1 - x0) as f32 * scale
@@ -205,5 +208,5 @@ pub fn line(w: *Window, x0: i64, y0: i64, x1: i64, y1: i64, thickness: f32, colo
     let y = y0 as f32 * scale - (uy + ux) * pad
     let basis = f32x4(x, y, ux * full, uy * full)
     let extra = f32x4(-uy * pad * 2.0f32, ux * pad * 2.0f32, 1.0, 1.0)
-    push(w, basis, extra, white(w), f32x4(length * 0.5f32 + r, r, r, full), solid(color))
+    push(w, depth, basis, extra, white(w), f32x4(length * 0.5f32 + r, r, r, full), solid(color))
 }

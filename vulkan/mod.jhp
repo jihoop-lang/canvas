@@ -190,8 +190,9 @@ pub fn render(r: *Renderer, out: *Output, frame: *Frame) -> bool {
 pub fn render_regions(r: *Renderer, out: *Output, frame: *Frame, update: *areas.Region) -> bool {
     if r.device == null || !valid(r, out, frame) ||
        !areas.valid(update, out.width, out.height) || update.count == 0 || !inputs_ready(r, frame) { return false }
-    if out.scanout.framebuffer != null { return record(r, out, frame, update) }
-    out.storage.handle != null && ensure_target(r, out.width, out.height) && record(r, out, frame, update)
+    let boxes = areas.rectangles(update)
+    if out.scanout.framebuffer != null { return record(r, out, frame, boxes) }
+    out.storage.handle != null && ensure_target(r, out.width, out.height) && record(r, out, frame, boxes)
 }
 
 pub fn valid_image(r: *Renderer, img: Image) -> bool {

@@ -3,7 +3,9 @@
 fn memory_type(r: *Renderer, bits: u32, needed: u32, preferred: u32) -> i64 {
     var selected = -1
     var i = 0
-    while i < r.memory.memoryTypeCount as i64 {
+    let count = r.memory.memoryTypeCount as i64
+    if count > r.memory.memoryTypes.len { return -1 }
+    while i < count {
         let flags = r.memory.memoryTypes[i].propertyFlags
         if (bits & (1u32 << i)) != 0 && (flags & needed) == needed {
             if selected < 0 { selected = i }

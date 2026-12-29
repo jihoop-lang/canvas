@@ -1,6 +1,6 @@
+import "../testing/descriptors.jhp" { close_fd, attach }
 import "../wayland/mod.jhp" as wl
 import "../mod.jhp" as ui
-import std.socket_stream as stream
 import "../src/region.jhp" as damage
 import std.testing { expect, expect_equal }
 import "../src/keyboard.jhp" as keys
@@ -16,7 +16,7 @@ fn setup(w: *ui.Window) -> i64 {
     let s = &w.wayland
     s.arena = mem.arena()
     s.out = mem.alloc(s.arena, 4096)
-    if !stream.attach(s.arena, &s.link, pair[0] as i64, 4096) { return -1 }
+    if !attach(s, pair[0] as i64, 4096) { close_fd(pair[1] as i64); return -1 }
     s.link.rights = true
     s.configured = true
     s.last = 20
@@ -80,6 +80,8 @@ fn stroke(w: *ui.Window, fd: i64, key: u32, mask: u32, code: i64, flags: i64) ->
 pub fn test_strokes() -> i64 {
     var w = zeroed(ui.Window)
     let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
     if fd < 0 || !keymap(&w, fd) { return 1 }
     // Without a text-input manager the keyboard still uses the compositor's layout.
     if ui.enable_text_input(&w, ui.PlainText) || ui.text_cursor(&w, ui.rect(2, 2, 8, 16)) { return 2 }
@@ -88,8 +90,6 @@ pub fn test_strokes() -> i64 {
     if !stroke(&w, fd, 31, 0, 0xd55c, 0) { return 5 }
     if !stroke(&w, fd, 88, 64, ui.F12, ui.SUPER) { return 6 }
     if !stroke(&w, fd, 122, 0, ui.HANGUL, 0) { return 7 }
-    ui.close(&w)
-    os_close(fd)
     0
 }
 
@@ -97,6 +97,8 @@ pub fn test_strokes() -> i64 {
 pub fn test_keyboard() -> i64 {
     var w = zeroed(ui.Window)
     let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
     if fd < 0 || !keymap(&w, fd) { return 1 }
     var mods: [7]u32 = [5, 0x001c0004, 3, 1, 0, 0, 0]
     var rate: [4]u32 = [5, 0x00100005, 20, 500]
@@ -115,8 +117,6 @@ pub fn test_keyboard() -> i64 {
     }
     key[5] = 0
     if !send(fd, &key, -1) || !idle(&w) || k.due != 0 { return 11 }
-    ui.close(&w)
-    os_close(fd)
     0
 }
 
@@ -124,6 +124,8 @@ pub fn test_keyboard() -> i64 {
 pub fn test_clipboard() -> i64 {
     var w = zeroed(ui.Window)
     let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
     if fd < 0 || ui.request_paste(&w) || ui.copy_text(&w, "early", 5) { return 1 }
     var event: [6]u32 = [5, 0x00180003, 82, 55, 30, 1]
     if !send(fd, &event, -1) { return 2 }
@@ -186,8 +188,6 @@ pub fn test_clipboard() -> i64 {
     }
     selected[2] = 0
     if !send(fd, &selected, -1) || !idle(&w) || ui.request_paste(&w) { return 17 }
-    ui.close(&w)
-    os_close(fd)
     0
 }
 
@@ -195,6 +195,8 @@ pub fn test_clipboard() -> i64 {
 pub fn test_text() -> i64 {
     var w = zeroed(ui.Window)
     let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
     let s = &w.wayland
     if fd < 0 || ui.enable_text_input(&w, ui.TerminalText) { return 1 }
     s.text.manager = 8
@@ -242,8 +244,6 @@ pub fn test_text() -> i64 {
     enter[1] = 0x000c0001
     if !send(fd, &commit, -1) || !send(fd, &enter, -1) || !send(fd, &done, -1) ||
        !send(fd, &commit, -1) || !send(fd, &done, -1) || !idle(&w) { return 16 }
-    ui.close(&w)
-    os_close(fd)
     0
 }
 
@@ -251,11 +251,14 @@ pub fn test_text() -> i64 {
 pub fn test_stride() -> i64 {
     var w = zeroed(ui.Window)
     let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
     if fd < 0 { return 1 }
     let s = &w.wayland
     s.dmabuf = 12
     s.linear = true
     let export = os_memfd("gui-pitch")
+    defer close_fd(export)
     if export < 0 || wl.external(s, 0, 988, 668, 3900, export) ||
        wl.external(s, 0, 988, 668, 3953, export) ||
        wl.external(s, 0, 988, 668, 0x100000000, export) { return 2 }
@@ -265,12 +268,10 @@ pub fn test_stride() -> i64 {
     let bytes = (&packet) as *u8
     if !read_exact(fd, bytes, 12) || packet[2] != 21 { return 4 }
     var copy = -1
-    if socket.receive(fd, bytes, 28, &copy) != 28 || copy < 0 || packet[1] != 0x001c0001 || packet[4] != 4096 { return 5 }
+    let n = socket.receive(fd, bytes, 28, &copy)
+    defer close_fd(copy)
+    if n != 28 || copy < 0 || packet[1] != 0x001c0001 || packet[4] != 4096 { return 5 }
     if !read_exact(fd, bytes, 24) || packet[2] != 988 || packet[3] != 668 { return 6 }
-    os_close(copy)
-    os_close(export)
-    ui.close(&w)
-    os_close(fd)
     0
 }
 

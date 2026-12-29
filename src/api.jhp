@@ -3,7 +3,7 @@ pub import "window.jhp" { Window, close, resize_offscreen, minimum, device, pref
                           enable_dual_keyboard, enable_raw_keyboard, enable_text_input, text_cursor, modifiers, copy_text,
                           request_paste, poll_with_fds, poll, wait, begin_move, read_pixels, present,
                           export_dmabuf, present_dmabuf, damage, Stats, stats, visible_damage, buffer_repair }
-pub import "region.jhp" { Region }
+pub import "region.jhp" { Region, rectangles }
 pub import "coords.jhp" { Rect, rect, contains, intersect, scaled, bounded, physical }
 pub import "events.jhp" { Event, Quit, Redraw, Click, Release, MouseButton, Motion, Leave, Key, Scan, Scroll,
                           Focus, Stroke, Wake, Clipboard, CLIPBOARD_LIMIT, Commit, Preedit, TextPurpose,

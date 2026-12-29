@@ -18,6 +18,7 @@ pub fn test_queue() -> i64 {
 // Keep independent UTF-8 commits and preedits and reject invalid cursor boundaries.
 pub fn test_text() -> i64 {
     let a = mem.arena()
+    defer mem.release(a)
     var q = zeroed(events.Queue)
     var text = [0xeau8, 0xb0u8, 0x80u8]
     events.input_text(&q, a, &text[0], 3, true, 0, 3)
@@ -45,6 +46,5 @@ pub fn test_text() -> i64 {
         ui.Preedit(_, n, _, _) => { if n != 0 { return 8 } }
         _ => { return 9 }
     }
-    mem.release(a)
     0
 }
