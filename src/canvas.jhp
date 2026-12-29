@@ -190,22 +190,57 @@ pub fn picture(w: *Window, bounds: Rect, slot: i64, uv: f32x4, limits: f32x4) ->
     box(w, bounds, 0.0, source, solid(0xffffff))
 }
 
+// Clip the centerline to the viewport expanded by its radius and feather.
+// Artificial end caps then lie outside the visible pixels. Keep the parameter
+// interval in double precision until the endpoints are close to the target.
+struct Span { first: f64, last: f64 }
+
+fn clip_axis(span: *Span, a: f64, b: f64, low: f64, high: f64) -> bool {
+    if (a < low && b < low) || (a > high && b > high) { return false }
+    if a < low || a > high {
+        let enter = ((if a < low { low } else { high }) - a) / (b - a)
+        if enter > span.first { span.first = enter }
+    }
+    if b < low || b > high {
+        let leave = ((if b < low { low } else { high }) - a) / (b - a)
+        if leave < span.last { span.last = leave }
+    }
+    span.first <= span.last
+}
+
 // A rotated capsule gives the line its two antialiased round end caps.
 pub fn line(w: *Window, x0: i64, y0: i64, x1: i64, y1: i64, thickness: f32, color: i64) -> bool {
     let depth = w.depth
     if !w.drawing || depth < 0 || depth >= w.clips.len || !(thickness > 0.0f32 && thickness <= 4096.0f32) ||
-       !bounded(rect(x0, y0, 0, 0)) || !bounded(rect(x1, y1, 0, 0)) { return false }
-    let scale = w.scale as f32 / 120.0f32
-    let dx = (x1 - x0) as f32 * scale
-    let dy = (y1 - y0) as f32 * scale
+        !bounded(rect(x0, y0, 0, 0)) || !bounded(rect(x1, y1, 0, 0)) { return false }
+    let clip = w.clips[depth]
+    if clip.width == 0 || clip.height == 0 { return true }
+    let scale = w.scale as f64 / 120.0
+    let r = (thickness as f64 * scale * 0.5) as f32
+    let pad = r + 1.0f32
+    let margin = pad as f64
+    let ax = x0 as f64 * scale
+    let ay = y0 as f64 * scale
+    let bx = x1 as f64 * scale
+    let by = y1 as f64 * scale
+    var span = Span { first: 0.0, last: 1.0 }
+    if !clip_axis(&span, ax, bx, -margin, w.pixels_w as f64 + margin) ||
+        !clip_axis(&span, ay, by, -margin, w.pixels_h as f64 + margin) { return true }
+    // A tighter scissor can reject a segment, but changing its endpoints
+    // here would change subpixel coverage inside an otherwise identical clip.
+    if clip.width != w.pixels_w || clip.height != w.pixels_h {
+        var visible = span
+        if !clip_axis(&visible, ax, bx, clip.x as f64 - margin, (clip.x + clip.width) as f64 + margin) ||
+            !clip_axis(&visible, ay, by, clip.y as f64 - margin, (clip.y + clip.height) as f64 + margin) { return true }
+    }
+    let dx = ((bx - ax) * (span.last - span.first)) as f32
+    let dy = ((by - ay) * (span.last - span.first)) as f32
     let length = float_sqrt(dx * dx + dy * dy)
     let ux = if length == 0.0f32 { 1.0f32 } else { dx / length }
     let uy = if length == 0.0f32 { 0.0f32 } else { dy / length }
-    let r = thickness * scale * 0.5f32
-    let pad = r + 1.0f32
     let full = length + 2.0f32 * pad
-    let x = x0 as f32 * scale - (ux - uy) * pad
-    let y = y0 as f32 * scale - (uy + ux) * pad
+    let x = (ax + (bx - ax) * span.first) as f32 - (ux - uy) * pad
+    let y = (ay + (by - ay) * span.first) as f32 - (uy + ux) * pad
     let basis = f32x4(x, y, ux * full, uy * full)
     let extra = f32x4(-uy * pad * 2.0f32, ux * pad * 2.0f32, 1.0, 1.0)
     push(w, depth, basis, extra, white(w), f32x4(length * 0.5f32 + r, r, r, full), solid(color))

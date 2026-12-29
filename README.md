@@ -61,6 +61,9 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   rectangles used in that frame. With `var region = c.visible_damage(w)`,
   use `for box in c.rectangles(&region)` to visit the populated entries.
   The slice borrows the region. Keep the region alive while iterating.
+- Pass both endpoints to `line`, even when a path continues off screen.
+  Canvas trims long segments before rendering and skips those that miss
+  the rectangular clip expanded by the stroke radius and antialiasing margin.
 - Use `upload_bgra` for allocation or resize. Before drawing a reused texture,
   call `upload_bgra_region` with a full tightly packed image and a rectangle
   in **source pixels**. Only that rectangle is uploaded. Never update a
