@@ -2,6 +2,7 @@
 // slots belong to one thread. Only release events make a slot writable again.
 import std.arena as mem
 import std.env
+import std.utf8
 import std.io { put }
 import std.bytes { length, equal, copy_bytes }
 import libjihoop.socket
@@ -59,7 +60,7 @@ pub fn close(s: *Display) {
     *s = zeroed(Display)
 }
 
-fn connect(s: *Display, entries: **u8, title: *u8) -> bool {
+fn connect(s: *Display, entries: **u8, title: str) -> bool {
     var path = env.get(entries, "WAYLAND_DISPLAY")
     if path == null || path[0] == 0 { path = "wayland-0" }
     if path[0] != '/' {
@@ -108,8 +109,32 @@ fn connect(s: *Display, entries: **u8, title: *u8) -> bool {
     true
 }
 
-pub fn open(s: *Display, entries: **u8, title: *u8, w: i64, h: i64) -> bool {
-    if s.arena != null || title == null || length(title) > 4000 || w < 1 || h < 1 || w > 8192 || h > 8192 { return false }
+fn valid_label(value: str) -> bool {
+    if value.len > 4000 { return false }
+    var i = 0
+    while i < value.len {
+        let rune = utf8.decode_at(value, i)
+        if !rune.valid || rune.code == 0 { return false }
+        i += rune.width
+    }
+    true
+}
+
+fn metadata(s: *Display, opcode: i64, value: str) -> bool {
+    s != null && s.configured && s.toplevel != 0 && s.link.open && !s.link.failed && s.out != null &&
+        valid_label(value) && label(s, s.toplevel, opcode, value)
+}
+
+pub fn set_title(s: *Display, title: str) -> bool { metadata(s, 2, title) }
+
+pub fn set_app_id(s: *Display, id: str) -> bool {
+    id.len > 0 && metadata(s, 3, id)
+}
+
+pub fn open(s: *Display, entries: **u8, initial_title: *u8, w: i64, h: i64) -> bool {
+    if s.arena != null || initial_title == null || w < 1 || h < 1 || w > 8192 || h > 8192 { return false }
+    let title = str(initial_title)
+    if !valid_label(title) { return false }
     s.arena = mem.arena()
     s.width = w
     s.height = h
@@ -324,11 +349,12 @@ pub fn copy_text(s: *Display, data: *u8, bytes: i64) -> bool {
 
 pub fn request_paste(s: *Display) -> bool {
     let c = &s.clip
-    if c.input.active || c.offer.id == 0 || c.offer.mime == null { return false }
+    let mime = c.offer.mime
+    if c.input.active || c.offer.id == 0 || mime == null { return false }
     var pair = zeroed(Pipe)
     if os_pipe(&pair) != 0 { return false }
     begin(s, c.offer.id, 1)
-    string(s, c.offer.mime)
+    string(s, str(mime))
     let ok = os_nonblocking(pair.read_fd, true) == 0 && finish(s, pair.write_fd)
     os_close(pair.write_fd)
     if !ok { os_close(pair.read_fd); return false }

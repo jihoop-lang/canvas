@@ -36,6 +36,7 @@ fn select(w: *c.Window, current: i64, x: i64, y: i64) -> i64 {
 
 fn run(w: *c.Window, demo: bool) -> i64 {
     var current = 41
+    if !demo && !c.set_app_id(w, "io.github.jihoop-lang.canvas") { return 2 }
     if !draw(w, -1, current) { return 2 }
     if demo {
         if !draw(w, current, 54) { return 2 }

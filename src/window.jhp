@@ -119,6 +119,18 @@ pub fn resize_offscreen(w: *Window, width: i64, height: i64, scale: i64) -> bool
     w.arena != null && !w.wayland.configured && !w.drawing && size(w, width, height, scale)
 }
 
+// Update a mapped title without presenting another frame. Neither setter
+// retains the caller's bytes or changes the current drawing operation.
+pub fn set_title(w: *Window, title: str) -> bool {
+    w != null && wl.set_title(&w.wayland, title)
+}
+
+// Call immediately after open, before the first present, so placement
+// rules see this identity when the first buffer maps the surface.
+pub fn set_app_id(w: *Window, id: str) -> bool {
+    w != null && wl.set_app_id(&w.wayland, id)
+}
+
 pub fn minimum(w: *Window, width: i64, height: i64) -> bool {
     if w.arena == null || width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE { return false }
     !w.wayland.configured || wl.minimum(&w.wayland, width, height)

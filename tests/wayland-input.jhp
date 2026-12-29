@@ -640,6 +640,68 @@ pub fn test_text() -> i64 {
     0
 }
 
+fn expect_label(fd: i64, opcode: u32, value: str) {
+    var packet = zeroed([1024]u32)
+    let bytes = &packet[0] as *u8
+    let padded = (value.len + 4) & -4
+    let size = padded + 12
+    expect(read_exact(fd, bytes, size))
+    expect_equal(packet[0], 11u32)
+    expect_equal(packet[1], (size as u32 << 16) | opcode)
+    expect_equal(packet[2], (value.len + 1) as u32)
+    for i, byte in value { expect_equal(bytes[12 + i], byte) }
+    for i in value.len..padded { expect_equal(bytes[12 + i], 0u8) }
+}
+
+// Publish a stable application ID and change the title without committing a surface.
+pub fn test_metadata() {
+    var w = zeroed(ui.Window)
+    expect(!ui.set_title(null, "window") && !ui.set_app_id(&w, "org.example.editor"))
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && !ui.set_title(&w, "missing toplevel"))
+    w.wayland.toplevel = 11
+    let id = "org.example.editor"
+    expect(ui.set_app_id(&w, id))
+    expect_label(fd, 3, id)
+    let source = "한글 · document.txt"
+    let title = str(source[..6])
+    expect(ui.set_title(&w, title))
+    expect_label(fd, 2, title)
+    expect(ui.set_title(&w, "") && ui.set_title(&w, "Updated"))
+    expect_label(fd, 2, "")
+    expect_label(fd, 2, "Updated")
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+}
+
+// Reject malformed and oversized metadata locally without poisoning the next valid request.
+pub fn test_metadata_limits() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0)
+    w.wayland.toplevel = 11
+    var storage = zeroed([4001]u8)
+    for i in 0..storage.len { storage[i] = 'x' }
+    let long = str(storage[..])
+    expect(!ui.set_app_id(&w, ""))
+    let bad: [4]str = ["before\0after", "\xed\xa0\x80", "\xf0\x9f", long]
+    for value in bad {
+        expect(!ui.set_title(&w, value) && !ui.set_app_id(&w, value))
+    }
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+    let exact = str(long[..4000])
+    expect(ui.set_title(&w, exact))
+    expect_label(fd, 2, exact)
+    expect(ui.set_app_id(&w, "org.example.viewer"))
+    expect_label(fd, 3, "org.example.viewer")
+    w.wayland.configured = false
+    expect(!ui.set_title(&w, "offline") && !ui.set_app_id(&w, "org.example.viewer"))
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+}
+
 // Advertise the padded DMA-BUF stride while keeping the visible terminal dimensions.
 pub fn test_stride() -> i64 {
     var w = zeroed(ui.Window)
