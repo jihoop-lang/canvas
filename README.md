@@ -46,8 +46,11 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 - Coordinates use logical pixels and half-open rectangles. A scale of 120 is
   100%. Each call to `damage` between clear and present adds a region that
   might have changed. Include the old and new bounds, shadows and any
-  background changes. Omit all calls for a full repaint. A zero-sized box
-  explicitly declares no change. Out-of-range coordinates fail. Clipping,
+  background changes. Canvas keeps up to 16 disjoint rectangles. It can
+  split crossing strips to skip their empty corners and combine nearby
+  updates when the list fills. The reported area includes any extra pixels
+  covered by these merges. Omit all calls for a full repaint. A zero-sized
+  box explicitly declares no change. Out-of-range coordinates fail. Clipping,
   outward rounding and conservative merging happen in device pixels.
 - Each output remembers what it missed while another slot was in use. New
   slots and resizes repaint in full. After a failed submission the next
