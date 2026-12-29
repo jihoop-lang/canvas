@@ -85,3 +85,41 @@ pub fn test_upload() {
 
 // Render quads, validate clip and image bounds and export when supported.
 pub fn test_gpu(ctx: *Context) { jihoop(ctx, ["run", "--offline", "tests/gpu.jhp"]) }
+
+// Preserve premultiplied pixels through readback, partial redraw and sampling over blue.
+pub fn test_alpha() {
+    var w = zeroed(c.Window)
+    expect(!c.clear_alpha(null, 0, 0.0) && !c.clear_alpha(&w, 0, 0.0))
+    expect(c.offscreen(&w, 12, 6))
+    defer c.close(&w)
+    let left = c.rect(1, 1, 4, 4)
+    let right = c.rect(7, 1, 4, 4)
+    expect(c.clear_alpha(&w, 0xffcc80, 0.0) && c.fill(&w, left, 0x00ff00) && c.present(&w))
+    let first = c.read_pixels(&w) as *u32
+    expect(first != null && first[0] == 0 && first[26] == 0xff00ff00)
+    expect(c.clear_alpha(&w, 0xffffff, 0.0) && c.fill(&w, right, 0x00ff00))
+    expect(c.damage(&w, left) && c.damage(&w, right) && c.present(&w))
+    expect_equal(c.stats(&w).render_pixels, 32)
+    let moved = c.read_pixels(&w) as *u32
+    expect(moved != null && moved[26] == 0 && moved[32] == 0xff00ff00)
+
+    expect(c.clear_alpha(&w, 0x800000, 0.5) && c.fill(&w, left, 0x00ff00))
+    var nan = 0x7fc00000u32
+    for invalid in [-0.1f32, 1.1f32, *((&nan) as *f32)] {
+        expect(!c.clear_alpha(&w, 0, invalid))
+    }
+    expect(c.present(&w))
+    let pixels = c.read_pixels(&w)
+    expect(pixels != null && (pixels as *u32)[0] == 0x80400000 && (pixels as *u32)[26] == 0xff00ff00)
+    var dst = zeroed(c.Window)
+    expect(c.offscreen(&dst, 12, 6))
+    defer c.close(&dst)
+    var img = zeroed(c.Image)
+    expect(c.clear(&dst, 0x0000ff) && c.upload_bgra(&dst, &img, 12, 6, pixels, 12 * 6 * 4))
+    expect(c.image(&dst, img, c.rect(0, 0, 12, 6)) && c.present(&dst))
+    let blended = c.read_pixels(&dst) as *u32
+    expect(blended != null && blended[0] == 0xff40007f && blended[26] == 0xff00ff00)
+    expect(c.free_image(&dst, img))
+    expect(c.clear_alpha(&w, 0x123456, 1.0) && c.present(&w))
+    expect_equal((c.read_pixels(&w) as *u32)[0], 0xff123456u32)
+}

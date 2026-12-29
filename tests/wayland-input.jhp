@@ -272,6 +272,7 @@ pub fn test_stride() -> i64 {
     defer close_fd(copy)
     if n != 28 || copy < 0 || packet[1] != 0x001c0001 || packet[4] != 4096 { return 5 }
     if !read_exact(fd, bytes, 24) || packet[2] != 988 || packet[3] != 668 { return 6 }
+    if packet[4] != 0x34325258 { return 7 }
     0
 }
 
@@ -348,4 +349,65 @@ pub fn test_damage() {
     b.mapping = null
     ui.close(&w)
     os_close(fd)
+}
+
+// Switch between ARGB and XRGB only on released SHM slots, even at the same size.
+pub fn test_alpha_shm() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    expect(fd >= 0)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.shm = 8
+    var packet = zeroed([16]u32)
+    let bytes = (&packet) as *u8
+    expect(wl.shared(s, 0, 8, 6) && read_exact(fd, bytes, 56))
+    expect(packet[0] == 8 && packet[11] == 1)
+    let old = s.slots[0].id
+    s.slots[0].busy = true
+    s.alpha = true
+    expect(!wl.shared(s, 0, 8, 6) && s.slots[0].id == old)
+    var release: [2]u32 = [old as u32, 0x00080000]
+    expect(send(fd, &release, -1) && idle(&w))
+    expect(!wl.matches(s, 0, 8, 6, false) && wl.shared(s, 0, 8, 6))
+    expect(read_exact(fd, bytes, 64) && packet[11] == 0 && packet[14] as i64 == old)
+    expect(wl.matches(s, 0, 8, 6, false) && wl.shared(s, 0, 8, 6))
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+    s.alpha = false
+    expect(!wl.matches(s, 0, 8, 6, false) && wl.shared(s, 0, 8, 6))
+    expect(read_exact(fd, bytes, 64) && packet[11] == 1)
+}
+
+// Require a linear AR24 advertisement. Rejecting an alpha buffer keeps XR24 available.
+pub fn test_alpha_dma() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    expect(fd >= 0)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.dmabuf = 12
+    s.alpha = true
+    let export = os_memfd("canvas-alpha")
+    expect(export >= 0)
+    defer close_fd(export)
+    var modifier: [5]u32 = [12, 0x00140001, 0x34325258, 0, 0]
+    expect(send(fd, &modifier, -1) && idle(&w) && s.linear && !s.linear_alpha)
+    expect(!wl.external(s, 0, 8, 6, 32, export))
+    modifier[2] = 0x34325241
+    modifier[4] = 1
+    expect(send(fd, &modifier, -1) && idle(&w) && !s.linear_alpha)
+    modifier[4] = 0
+    expect(send(fd, &modifier, -1) && idle(&w) && s.linear_alpha)
+    var created: [3]u32 = [21, 0x000c0000, 0xff000001]
+    expect(send(fd, &created, -1) && wl.external(s, 0, 8, 6, 32, export))
+    var packet = zeroed([18]u32)
+    expect(read_exact(fd, (&packet) as *u8, 72) && packet[14] == 0x34325241)
+    expect(wl.matches(s, 0, 8, 6, true))
+    var rejected: [2]u32 = [22, 0x00080001]
+    expect(send(fd, &rejected, -1) && !wl.external(s, 1, 8, 6, 32, export))
+    expect(!s.linear_alpha && s.linear && !s.link.failed)
+    s.alpha = false
+    expect(!wl.matches(s, 0, 8, 6, true))
 }

@@ -9,5 +9,6 @@ pub import "events.jhp" { Event, Quit, Redraw, Click, Release, MouseButton, Moti
                           Focus, Stroke, Wake, Clipboard, CLIPBOARD_LIMIT, Commit, Preedit, TextPurpose,
                           PlainText, TerminalText, Timeout, Failed, LEFT, RIGHT, UP, DOWN, HOME, END,
                           DELETE, INSERT, PAGE_UP, PAGE_DOWN, BACK_TAB, HANGUL, F1, F12, SHIFT, CTRL, ALT, SUPER }
-pub import "canvas.jhp" { Paint, solid, rgba, gradient, clear, clip, round_clip, unclip, paint, fill, rounded, stroke, line }
+pub import "canvas.jhp" { Paint, solid, rgba, gradient, clear, clear_alpha, clip, round_clip, unclip,
+                          paint, fill, rounded, stroke, line }
 pub import "texture.jhp" *

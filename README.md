@@ -66,6 +66,17 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   in **source pixels**. Only that rectangle is uploaded. Never update a
   texture referenced by the current frame. Release images with `free_image`.
   Cropping a texture and declaring destination damage are separate operations.
+- Start a transparent frame with `clear_alpha(w, 0, 0.0)`. For a translucent
+  background, pass ordinary RGB and an opacity between 0 and 1. For example,
+  `clear_alpha(w, 0x800000, 0.5)` produces premultiplied BGRA8 bytes
+  `00 00 40 80`. Invalid opacity leaves the current frame alone.
+  `clear(w, rgb)` is equivalent to `clear_alpha(w, rgb, 1.0)`.
+- Wayland uses ARGB8888 for translucent frames and XRGB8888 for opaque
+  frames. A format change triggers a full repaint. A translucent window
+  can use linear AR24 DMA-BUFs when supported and SHM otherwise.
+  When importing an offscreen export, set the plane's `alpha` flag to
+  true to sample its alpha channel. `render/alpha` exercises readback
+  and compositing with a second canvas.
 - Presentation prefers compatible linear DMA-BUFs and falls back to SHM.
   Set `JIHOOP_GUI_SHM=1` to request SHM. A compositor using `export_dmabuf`
   and `present_dmabuf` must wait for release before reusing either slot.

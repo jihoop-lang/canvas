@@ -31,6 +31,7 @@ pub struct Window {
     width: i64, height: i64, scale: i64, pixels_w: i64, pixels_h: i64
     arena: *mem.Arena, wayland: wl.Display
     renderer: gpu.Renderer, outputs: [2]gpu.Output, readback: gpu.Output
+    private allow_dma: bool
     masks: Masks, frame: gpu.Frame, capacity: i64, reserved: i64
     refresh: bool
     clips: [32]Rect, cuts: [32]gpu.Cut, depth: i64, clip_id: i64
@@ -82,12 +83,13 @@ fn start(w: *Window, title: *u8, entries: **u8, side: i64) -> bool {
     if title != null {
         if !wl.open(&w.wayland, entries, title, w.width, w.height) || !dimensions(w) { return false }
         let shm = env.get(entries, "JIHOOP_GUI_SHM")
-        w.dma = w.wayland.linear && (shm == null || !equal(shm, "1"))
+        w.allow_dma = shm == null || !equal(shm, "1")
     }
     // A compositor may sample client DMA-BUFs even when the parent only
     // accepts SHM, or when rendering without a parent for KMS.
     if !gpu.open(&w.renderer, side, true) { return false }
-    w.dma = w.dma && (w.renderer.dma || w.renderer.export_limit.width != 0)
+    w.allow_dma = w.allow_dma && (w.renderer.dma || w.renderer.export_limit.width != 0)
+    w.dma = w.allow_dma && w.wayland.linear
     if side == 1 {
         w.frame.atlas = mem.alloc_one(u32, w.arena)
         w.frame.atlas[0] = 0xffffffffu32
@@ -318,6 +320,15 @@ pub fn present_dmabuf(w: *Window, index: i64) -> bool {
 fn show_wayland(w: *Window) -> bool {
     let index = wl.acquire(&w.wayland)
     if index < 0 { return false }
+    // A buffer's pixel format is fixed for its lifetime. Replace only
+    // released slots and repaint on transitions between XRGB and ARGB.
+    let s = &w.wayland
+    let alpha = w.frame.clear[3] < 1.0f32
+    if s.alpha != alpha {
+        s.alpha = alpha
+        w.dma = w.allow_dma && (if alpha { s.linear_alpha } else { s.linear })
+        w.history = zeroed(areas.History)
+    }
     let out = &w.outputs[index]
     if !wl.matches(&w.wayland, index, w.pixels_w, w.pixels_h, w.dma) { w.history.seen[index] = false }
     if w.dma && !install_dma(w, index, out) { w.dma = false }
