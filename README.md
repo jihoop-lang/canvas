@@ -64,6 +64,9 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 - Pass both endpoints to `line`, even when a path continues off screen.
   Canvas trims long segments before rendering and skips those that miss
   the rectangular clip expanded by the stroke radius and antialiasing margin.
+- Use the original destination rectangle when panning a large gradient or
+  zoomed image. Canvas keeps its sampling coordinates when clipping the
+  destination to the viewport.
 - Use `upload_bgra` for allocation or resize. Before drawing a reused texture,
   call `upload_bgra_region` with a full tightly packed image and a rectangle
   in **source pixels**. Only that rectangle is uploaded. Never update a

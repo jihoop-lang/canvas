@@ -130,6 +130,40 @@ fn white(w: *Window) -> Source {
     atlas(f32x4(texel, texel, 0.0, 0.0))
 }
 
+// Keep the rasterized quad close to the viewport. Map the shortened, padded
+// frame back into the original texture and gradient to preserve their scale.
+fn large_box(w: *Window, depth: i64, r: Rect, corner: f32, stroke: f32, soft: f32,
+    padding: i64, source: Source, brush: Paint) -> bool {
+    // Leave a corner diameter, the stroke and both soft edges outside
+    // the viewport so only an invisible straight section is removed.
+    let margin = (corner * 2.0f32 + stroke) as i64 + 2 * padding + 2
+    let x = if r.x < -margin { -margin } else { r.x }
+    let y = if r.y < -margin { -margin } else { r.y }
+    let right = if r.x + r.width > w.pixels_w + margin { w.pixels_w + margin } else { r.x + r.width }
+    let bottom = if r.y + r.height > w.pixels_h + margin { w.pixels_h + margin } else { r.y + r.height }
+    let width = (r.width + 2 * padding) as f32
+    let height = (r.height + 2 * padding) as f32
+    let draw_w = (right - x + 2 * padding) as f32
+    let draw_h = (bottom - y + 2 * padding) as f32
+    let area = f32x4((x - r.x) as f32, (y - r.y) as f32, draw_w, draw_h)
+    let crop = area / f32x4(width, height, width, height)
+    let uv = source.uv
+    var sample = source
+    sample.uv = f32x4(uv[0], uv[1], 0.0, 0.0) + crop * f32x4(uv[2], uv[3], uv[2], uv[3])
+    var tint = brush
+    if y != r.y || bottom != r.y + r.height {
+        let delta = brush.bottom - brush.top
+        tint.top = brush.top + delta * f32x4(crop[1])
+        tint.bottom = brush.top + delta * f32x4(crop[1] + crop[3])
+    }
+    let half_w = (right - x) as f32 * 0.5f32
+    let half_h = (bottom - y) as f32 * 0.5f32
+    let border = if stroke == 0.0f32 { half_w + half_h + soft } else { stroke }
+    let frame = f32x4((x - padding) as f32, (y - padding) as f32, draw_w, 0.0)
+    let effect = f32x4(0.0, draw_h, soft, padding as f32)
+    push(w, depth, frame, effect, sample, f32x4(half_w, half_h, corner, border), tint)
+}
+
 fn box(w: *Window, r: Rect, radius: f32, source: Source, brush: Paint) -> bool {
     let scale = w.scale as f32 / 120.0f32
     var soft = brush.softness * scale
@@ -143,13 +177,18 @@ fn box(w: *Window, r: Rect, radius: f32, source: Source, brush: Paint) -> bool {
     if depth < 0 || depth >= w.clips.len { return false }
     let clip = w.clips[depth]
     if r.width <= 0 || r.height <= 0 || x >= clip.x + clip.width || y >= clip.y + clip.height ||
-       x + width <= clip.x || y + height <= clip.y { return true }
+        x + width <= clip.x || y + height <= clip.y { return true }
     let half_w = r.width as f32 * 0.5f32
     let half_h = r.height as f32 * 0.5f32
     var corner = radius * scale
     if corner > half_w { corner = half_w }
     if corner > half_h { corner = half_h }
     var stroke = brush.stroke * scale
+    // Quads larger than the maximum output can lose subpixel coverage
+    // when the GPU interpolates from endpoints far beyond the viewport.
+    if r.width > 8192 || r.height > 8192 {
+        return large_box(w, depth, r, corner, stroke, soft, padding, source, brush)
+    }
     if stroke == 0.0f32 { stroke = half_w + half_h + soft }
     let frame = f32x4(x as f32, y as f32, width as f32, 0.0)
     let effect = f32x4(0.0, height as f32, soft, padding as f32)
