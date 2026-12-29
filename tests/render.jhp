@@ -5,6 +5,81 @@ import std.testing { expect, expect_equal }
 import std.bytes { equal_bytes }
 import std.task { Context, jihoop }
 
+fn crosshair(w: *c.Window, position: i64, old: i64) {
+    let row = c.rect(0, position, w.width, 2)
+    let column = c.rect(31 + position, 0, 2, w.height)
+    var brush = c.solid(0xffffff)
+    brush.top = c.rgba(0x33ddaa, 0.4)
+    expect(c.clear(w, 0x101820) &&
+           c.paint(w, c.rect(0, 0, w.width, w.height), 0, c.gradient(0x223344, 0xaa6299)) &&
+           c.line(w, 282, 16, 12, 158, 5, 0x771155) &&
+           c.paint(w, row, 0, brush) && c.paint(w, column, 0, brush))
+    if old >= 0 {
+        expect(c.damage(w, c.rect(0, old, w.width, 2)) && c.damage(w, c.rect(31 + old, 0, 2, w.height)) &&
+               c.damage(w, row) && c.damage(w, column))
+    }
+    expect(c.present(w))
+}
+
+// Moving translucent crosshairs repair thin strips, including at fractional scales.
+pub fn test_sparse() {
+    var w = zeroed(c.Window)
+    var reference = zeroed(c.Window)
+    expect(c.offscreen(&w, 301, 173) && c.offscreen(&reference, 301, 173))
+    for scale in [120, 150, 180] {
+        expect(c.resize_offscreen(&w, 301, 173, scale) && c.resize_offscreen(&reference, 301, 173, scale))
+        let size = w.pixels_w * w.pixels_h
+        var previous = -1
+        for position in [75, 118, 1, 171] {
+            crosshair(&w, position, previous)
+            crosshair(&reference, position, -1)
+            if previous >= 0 {
+                let stats = c.stats(&w)
+                expect(stats.damage_pixels > 0 && stats.damage_pixels < size / 12)
+                expect_equal(stats.damage_pixels, stats.render_pixels)
+                expect_equal(stats.copy_bytes, stats.render_pixels * 4)
+            }
+            expect(equal_bytes(c.read_pixels(&w), c.read_pixels(&reference), size * 4))
+            previous = position
+        }
+    }
+    c.close(&reference)
+    c.close(&w)
+}
+
+fn markers(w: *c.Window, layers: i64, change: bool, partial: bool) {
+    expect(c.clear(w, 0) && c.paint(w, c.rect(0, 0, 121, 81), 0, c.gradient(0x5f4840, 0x202935)))
+    for i in 0..layers {
+        let mark = i % 24
+        let box = c.rect(3 + mark % 6 * 21, 4 + mark / 6 * 22, 8, 7)
+        var brush = c.solid(if change { 0xffcc25 } else { 0x5577ee })
+        brush.top = c.rgba(if i / 24 % 2 == 0 { 0xff5611 } else { 0x33ffff }, 0.4)
+        expect(c.paint(w, box, 3, brush))
+        if partial && i < 24 { expect(c.damage(w, box)) }
+    }
+    expect_equal(w.frame.groups, 1)
+    expect_equal(w.frame.count, layers + 1)
+    expect(c.present(w))
+}
+
+// Repaint interleaved layers in order as spare vertex storage runs out and grows.
+pub fn test_packed() {
+    var w = zeroed(c.Window)
+    var reference = zeroed(c.Window)
+    expect(c.offscreen(&w, 121, 81) && c.offscreen(&reference, 121, 81))
+    // The first allocation holds 682 quads, including the background.
+    for layers in [48, 667, 681, 682] {
+        markers(&w, layers, false, false)
+        markers(&w, layers, true, true)
+        markers(&reference, layers, true, false)
+        let stats = c.stats(&w)
+        expect(stats.render_pixels > 0 && stats.render_pixels < 121 * 81 / 2)
+        expect(equal_bytes(c.read_pixels(&w), c.read_pixels(&reference), 121 * 81 * 4))
+    }
+    c.close(&reference)
+    c.close(&w)
+}
+
 fn frame(w: *c.Window, x: i64, old: i64) -> bool {
     let box = c.rect(x, 13, 11, 7)
     if !c.clear(w, 0x443829) || !c.round_clip(w, c.rect(5, 8, 123, 29), 8) ||

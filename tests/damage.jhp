@@ -91,6 +91,81 @@ pub fn test_limits() {
     expect_equal(a.area(&r), 207)
 }
 
+fn separate(r: *a.Region) {
+    let boxes = a.rectangles(r)
+    for i, b in boxes {
+        for j in 0..i { expect_equal(c.intersect(b, boxes[j]).width, 0) }
+    }
+}
+
+fn covered(r: *a.Region, b: c.Rect) {
+    var area = 0
+    for other in a.rectangles(r) {
+        let common = c.intersect(b, other)
+        area += common.width * common.height
+    }
+    expect_equal(area, b.width * b.height)
+}
+
+// A moving crosshair redraws the two sets of thin bars without their unused corners.
+pub fn test_crossing() {
+    let horizontal = c.rect(0, 540, 1920, 2)
+    let vertical = c.rect(960, 0, 2, 1080)
+    let next_h = c.rect(0, 604, 1920, 2)
+    let next_v = c.rect(1046, 0, 2, 1080)
+    for reverse in [false, true] {
+        var r = zeroed(a.Region)
+        a.add(&r, if reverse { vertical } else { horizontal })
+        a.add(&r, if reverse { horizontal } else { vertical })
+        expect_equal(a.area(&r), 2 * (1920 + 1080) - 4)
+        a.add(&r, next_h)
+        a.add(&r, next_v)
+        expect_equal(a.area(&r), 4 * (1920 + 1080) - 16)
+        separate(&r)
+        for strip in [horizontal, vertical, next_h, next_v] { covered(&r, strip) }
+    }
+}
+
+// Sparse updates retain full coverage without turning the seventeenth marker into a full frame.
+pub fn test_sparse() {
+    var r = zeroed(a.Region)
+    var markers = zeroed([60]c.Rect)
+    for i in 0..markers.len {
+        markers[i] = c.rect((i % 10) * 210, (i / 10) * 210, 8, 8)
+        a.add(&r, markers[i])
+        expect(a.valid(&r, 1920, 1080))
+        separate(&r)
+        for j in 0..i + 1 { covered(&r, markers[j]) }
+        expect(a.area(&r) < 1920 * 1080 / 16)
+    }
+}
+
+// Include every missed strip when a new change crosses one or sixteen of them.
+pub fn test_partition() {
+    let column = c.rect(960, 0, 2, 1080)
+    var h = zeroed(a.History)
+    var unchanged = zeroed(a.Region)
+    a.finish(&h, 0, &unchanged)
+    a.finish(&h, 1, &unchanged)
+    var row = zeroed(a.Region)
+    a.add(&row, c.rect(0, 30, 1920, 2))
+    a.finish(&h, 1, &row)
+    var change = zeroed(a.Region)
+    a.add(&change, column)
+    var repair = a.repair(&h, 0, &change, 1920, 1080)
+    expect_equal(a.area(&repair), 5996)
+    expect_equal(a.area(&h.stale[0]), 3840)
+    for i in 1..16 {
+        row.boxes[0].y = 30 + 66 * i
+        a.finish(&h, 1, &row)
+    }
+    repair = a.repair(&h, 0, &change, 1920, 1080)
+    separate(&repair)
+    covered(&repair, column)
+    for i in 0..16 { covered(&repair, c.rect(0, 30 + 66 * i, 1920, 2)) }
+    expect_equal(h.stale[0].count, 16)
+}
+
 // Repair only what a released slot has missed, including repeated use of its peer.
 pub fn test_history() {
     var h = zeroed(a.History)

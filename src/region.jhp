@@ -1,5 +1,5 @@
 // Rectangles here are clipped to the current physical target before insertion.
-// Coalesce overlaps and abutting spans. Fall back to a bounding box on overflow.
+// Keep output rectangles disjoint, including when a fragmented update fills the array.
 import "coords.jhp" { Rect, rect, bounded, intersect }
 
 pub struct Region { count: i64, boxes: [16]Rect }
@@ -19,6 +19,79 @@ fn bounds(a: Rect, b: Rect) -> Rect {
     rect(x, y, r - x, d - y)
 }
 
+fn pixels(b: Rect) -> i64 { b.width * b.height }
+
+fn append(r: *Region, b: Rect) -> bool {
+    if b.width <= 0 || b.height <= 0 { return true }
+    let i = r.count
+    if i < 0 || i >= r.boxes.len { return false }
+    r.boxes[i] = b
+    r.count = i + 1
+    true
+}
+
+// Keep the incoming rectangle intact. The old rectangles are disjoint,
+// so subtracting its intersection from each one creates no new overlaps.
+// Commit only if the entire partition fits.
+fn partition(dst: *Region, count: i64, b: Rect) -> bool {
+    var next = zeroed(Region)
+    if count < 0 || count > dst.boxes.len || !append(&next, b) { return false }
+    for old in dst.boxes[..count] {
+        let hit = intersect(old, b)
+        if hit.width == 0 {
+            if !append(&next, old) { return false }
+            continue
+        }
+        let right = hit.x + hit.width
+        let bottom = hit.y + hit.height
+        if !append(&next, rect(old.x, old.y, old.width, hit.y - old.y)) ||
+           !append(&next, rect(old.x, bottom, old.width, old.y + old.height - bottom)) ||
+           !append(&next, rect(old.x, hit.y, hit.x - old.x, hit.height)) ||
+           !append(&next, rect(right, hit.y, old.x + old.width - right, hit.height)) { return false }
+    }
+    *dst = next
+    true
+}
+
+// A dense cluster is cheaper as one pass. For sparse overflow, join the
+// pair adding the fewest clean pixels without crossing a third rectangle.
+fn compact(dst: *Region, b: Rect) {
+    let count = dst.boxes.len
+    var all = b
+    var total = pixels(b)
+    for old in dst.boxes { all = bounds(all, old); total += pixels(old) }
+    var best = pixels(all)
+    var first = -1
+    var second = -1
+    var joined = all
+    if best > total * 2 {
+        for i in 0..count {
+            let a = dst.boxes[i]
+            for j in i + 1..count + 1 {
+                let other = if j < count { dst.boxes[j] } else { b }
+                let candidate = bounds(a, other)
+                let extra = pixels(candidate) - pixels(a) - pixels(other)
+                if extra >= best || (j < count && intersect(candidate, b).width > 0) { continue }
+                var clear = true
+                for k in 0..count {
+                    if k != i && k != j && intersect(candidate, dst.boxes[k]).width > 0 {
+                        clear = false
+                        break
+                    }
+                }
+                if clear { best = extra; first = i; second = j; joined = candidate }
+            }
+        }
+    }
+    if first < 0 || first >= count {
+        dst.boxes[0] = all
+        dst.count = 1
+        return
+    }
+    dst.boxes[first] = joined
+    if second >= 0 && second < count { dst.boxes[second] = b }
+}
+
 pub fn add(dst: *Region, box: Rect) {
     if box.width <= 0 || box.height <= 0 { return }
     var b = box
@@ -28,18 +101,19 @@ pub fn add(dst: *Region, box: Rect) {
     while i < count {
         let old = dst.boxes[i]
         let combined = bounds(old, b)
-        if intersect(old, b).width > 0 ||
-           combined.width * combined.height <= b.width * b.height + old.width * old.height {
+        let sum = pixels(b) + pixels(old)
+        let overlap = intersect(old, b).width > 0
+        // Avoid extra passes for modest overlap. Crossing a thin row
+        // with a column can otherwise invalidate the entire screen.
+        if overlap && pixels(combined) > 2 * sum && partition(dst, count, b) { return }
+        if overlap || pixels(combined) <= sum {
             count -= 1
             dst.boxes[i] = dst.boxes[count]
             b = combined
             i = 0
         } else { i += 1 }
     }
-    if count == dst.boxes.len {
-        for old in dst.boxes { b = bounds(b, old) }
-        count = 0
-    }
+    if count == dst.boxes.len { compact(dst, b); return }
     dst.boxes[count] = b
     dst.count = count + 1
 }
