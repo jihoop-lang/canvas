@@ -1,6 +1,17 @@
 import "../testing/shaders.jhp" { shaders }
+import "../mod.jhp" as canvas
 import std.task { Context, jihoop, read }
-import std.testing { expect_equal }
+import std.testing { expect, expect_equal }
+
+// An upload on an unopened window returns an empty handle without acquiring storage.
+pub fn test_unopened() {
+    var w = zeroed(canvas.Window)
+    let image = canvas.image_rgba(&w, 1, 1, "abcd", 4)
+    expect_equal(image.width, 0)
+    expect(!canvas.valid_image(&w, image))
+    expect(!canvas.free_image(&w, image))
+    canvas.close(&w)
+}
 
 // Compare both SPIR-V modules byte for byte at -O0 and -O3.
 pub fn test_shaders(ctx: *Context) {

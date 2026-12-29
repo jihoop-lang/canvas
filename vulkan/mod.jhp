@@ -133,8 +133,11 @@ pub fn open(r: *Renderer, side: i64, allow_dma: bool) -> bool {
              storage(r, &r.upload, side * side * 4, 1, false) &&
              render_pass(r, 0, &r.pass) && render_pass(r, TRANSFER_SOURCE, &r.preserve) && pipeline(a, r)
     mem.release(a)
-    if !ok { close(r) }
-    ok
+    if !ok { close(r); return false }
+    // The renderer owns image storage for its lifetime, including the time
+    // before its first successful upload. Allocate slots only as needed.
+    r.arena = mem.arena()
+    true
 }
 
 pub fn release(r: *Renderer, out: *Output) {
@@ -246,7 +249,6 @@ fn register_image(r: *Renderer, width: i64, height: i64, next: Sample) -> Image 
     var i = 0
     while i < r.image_count && r.images[i].sample.set != null { i += 1 }
     if i == r.image_count {
-        if r.arena == null { r.arena = mem.arena() }
         mem.reserve_array(Slot, r.arena, &r.images, r.image_count, &r.image_capacity, r.image_count + 1)
         r.image_count += 1
     }
