@@ -83,6 +83,9 @@ Do not forward both events as input to the same application.
 Call `modifiers(w)` while handling an input event to get its `SHIFT`, `CTRL`,
 `ALT` and `SUPER` flags. For example, a Shift+click keeps its `SHIFT` flag
 even when the key is released while Canvas waits for a presentation buffer.
+Losing keyboard focus clears the flags and stops key repeat. On focus entry,
+Canvas uses held Shift keys for Shift+Tab in the default `Key`/`Scan` mode
+without replaying presses for keys already held.
 
 ## Checks
 
