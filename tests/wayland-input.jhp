@@ -1,4 +1,4 @@
-import "../testing/descriptors.jhp" { close_fd, attach }
+import "../testing/descriptors.jhp" { close_fd, display_pair }
 import "../wayland/mod.jhp" as wl
 import "../mod.jhp" as ui
 import "../src/region.jhp" as damage
@@ -10,23 +10,14 @@ import libjihoop.linux *
 import libjihoop.socket
 
 fn setup(w: *ui.Window) -> i64 {
-    var pair = zeroed([2]i32)
-    if socket.pair(&pair) != 0 { return -1 }
     w.arena = mem.arena()
     let s = &w.wayland
-    s.arena = mem.arena()
-    s.out = mem.alloc(s.arena, 4096)
-    if !attach(s, pair[0] as i64, 4096) { close_fd(pair[1] as i64); return -1 }
-    s.link.rights = true
-    s.configured = true
-    s.last = 20
     s.keyboard = 5
     s.clip.manager = 6
     s.clip.device = 7
     s.width = 640
     s.height = 480
-    s.scale = 120
-    pair[1] as i64
+    display_pair(s)
 }
 
 fn send(comptime T: type, fd: i64, packet: *T, sent_fd: i64) -> bool {
@@ -295,6 +286,77 @@ pub fn test_dual() {
     expect(raw >= 0 && ui.enable_raw_keyboard(&w) && !ui.enable_dual_keyboard(&w))
     ui.close(&w)
     os_close(raw)
+}
+
+fn resize(w: *ui.Window, fd: i64, width: u32, height: u32) {
+    w.wayland.toplevel = 10
+    w.wayland.shell = 9
+    var config: [8]u32 = [10, 0x00140000, width, height, 0, 9, 0x000c0000, 42]
+    expect(send(fd, &config, -1))
+    expect(match ui.poll(w, 100) { ui.Redraw => true, _ => false })
+    expect_equal(w.width, width as i64)
+    expect_equal(w.height, height as i64)
+}
+
+// Fit a large window to the buffer limit and restore the preferred scale after a resize.
+pub fn test_scale_limit() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.scale_object = 11
+    s.viewport = 12
+    var prefer: [3]u32 = [11, 0x000c0000, 240]
+    expect(fd >= 0 && send(fd, &prefer, -1))
+    expect(match ui.poll(&w, 100) { ui.Redraw => true, _ => false })
+    expect_equal(w.scale, 240)
+    w.history.ready = true
+    w.cached = true
+    w.ready = true
+    resize(&w, fd, 5000, 16)
+    expect(!w.history.ready && !w.cached && !w.ready)
+    expect_equal(w.scale, 196)
+    expect_equal(w.pixels_w, 8167)
+    expect_equal(w.pixels_h, 26)
+    expect_equal(s.scale, 240)
+    // 4148 * 237 / 120 rounds down to 8192. The next scale step would overflow.
+    resize(&w, fd, 16, 4148)
+    expect_equal(w.scale, 237)
+    expect_equal(w.pixels_h, 8192)
+    resize(&w, fd, 4096, 16)
+    expect_equal(w.scale, 240)
+    expect_equal(w.pixels_w, 8192)
+}
+
+// Without a viewport, both buffer edges must be integer multiples of logical dimensions.
+pub fn test_integer_scale() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.surface = 8
+    s.version = 6
+    s.width = 3500
+    s.height = 13
+    var prefer: [3]u32 = [8, 0x000c0002, 3]
+    expect(fd >= 0 && send(fd, &prefer, -1))
+    expect(match ui.poll(&w, 100) { ui.Redraw => true, _ => false })
+    expect_equal(w.scale, 240)
+    expect_equal(w.pixels_w, 7000)
+    expect_equal(w.pixels_h, 26)
+    resize(&w, fd, 8192, 13)
+    expect_equal(w.scale, 120)
+    expect_equal(w.pixels_w, 8192)
+    expect_equal(w.pixels_h, 13)
+    resize(&w, fd, 2700, 13)
+    expect_equal(w.scale, 360)
+    expect_equal(w.pixels_w, 8100)
+    expect_equal(w.pixels_h, 39)
+    var invalid: [5]u32 = [10, 0x00140000, 8193, 13, 0]
+    expect(send(fd, &invalid, -1))
+    expect(match ui.poll(&w, 100) { ui.Failed => true, _ => false })
 }
 
 // Copy missed pixels into SHM but advertise just the current surface damage.

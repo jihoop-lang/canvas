@@ -56,11 +56,20 @@ pub fn close(w: *Window) {
     w.renderer.next_id = next_id
 }
 
-fn size(w: *Window, width: i64, height: i64, scale: i64) -> bool {
-    if width < 1 || height < 1 || width > 8192 || height > 8192 || scale < 60 || scale > 960 { return false }
-    let pw = scaled(width, scale)
-    let ph = scaled(height, scale)
-    if pw > 8192 || ph > 8192 { return false }
+const MAX_SIDE = 8192
+
+fn size(w: *Window, width: i64, height: i64, requested: i64) -> bool {
+    if width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE ||
+        requested < 60 || requested > 960 { return false }
+    var scale = requested
+    let edge = if width > height { width } else { height }
+    if scaled(edge, scale) > MAX_SIDE {
+        if !w.wayland.configured { return false }
+        // Preserve the logical size and the compositor's preference for the
+        // next resize. scaled rounds to nearest, so keep up to 59/120 extra.
+        scale = (MAX_SIDE * 120 + 59) / edge
+        if w.wayland.viewport == 0 { scale = scale / 120 * 120 }
+    }
     if w.width != width || w.height != height || w.scale != scale {
         w.history = zeroed(areas.History)
         w.cached = false
@@ -68,8 +77,8 @@ fn size(w: *Window, width: i64, height: i64, scale: i64) -> bool {
     }
     w.width = width
     w.height = height
-    w.pixels_w = pw
-    w.pixels_h = ph
+    w.pixels_w = scaled(width, scale)
+    w.pixels_h = scaled(height, scale)
     w.scale = scale
     true
 }
@@ -110,7 +119,7 @@ pub fn resize_offscreen(w: *Window, width: i64, height: i64, scale: i64) -> bool
 }
 
 pub fn minimum(w: *Window, width: i64, height: i64) -> bool {
-    if w.arena == null || width <= 0 || height <= 0 || width > 8192 || height > 8192 { return false }
+    if w.arena == null || width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE { return false }
     !w.wayland.configured || wl.minimum(&w.wayland, width, height)
 }
 

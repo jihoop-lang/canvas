@@ -1,4 +1,6 @@
 import libjihoop.linux { os_close }
+import libjihoop.socket
+import std.arena as mem
 import std.socket_stream as stream
 import "../wayland/mod.jhp" { Display }
 
@@ -12,4 +14,18 @@ pub fn attach(display: *Display, fd: i64, capacity: i64) -> bool {
     if stream.attach(display.arena, &display.link, fd, capacity) { return true }
     close_fd(fd)
     false
+}
+
+// A private peer can drive a configured client and receive its SHM buffers.
+pub fn display_pair(s: *Display) -> i64 {
+    var pair = zeroed([2]i32)
+    if socket.pair(&pair) != 0 { return -1 }
+    s.arena = mem.arena()
+    s.out = mem.alloc(s.arena, 4096)
+    if !attach(s, pair[0] as i64, 4096) { close_fd(pair[1] as i64); return -1 }
+    s.link.rights = true
+    s.configured = true
+    s.last = 20
+    s.scale = 120
+    pair[1] as i64
 }
