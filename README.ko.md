@@ -42,7 +42,10 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 - 0으로 초기화한 `Window`를 `open` 또는 `offscreen`으로 열고 `clear` 뒤에
   장면 전체를 기술한 다음 `present`로 출력합니다. `clip`과 `round_clip`은
   각각 `unclip`으로 닫습니다. `read_pixels`는 알파를 미리 곱한 BGRA8 데이터를
-  행 간 패딩 없이 빌려줍니다. 다음 프레임, 크기 변경, `close` 전에 복사하세요.
+  행 간 패딩 없이 빌려줍니다. 읽기 전용으로 사용하고 다음 프레임, 크기 변경,
+  `close` 전에 복사하세요. Wayland SHM에서는 `present` 다음에 `read_pixels`를
+  호출하면 다시 그리거나 별도 버퍼를 할당하지 않고 방금 제출한 전체 프레임을
+  읽습니다. 그리는 도중에 호출하면 별도로 화면을 캡처합니다.
 - 좌표는 논리 픽셀이며 사각형은 오른쪽과 아래쪽 끝을 제외합니다. 배율 120이
   100%입니다. clear와 present 사이에서 `damage`로 바뀐 곳을 모두 표시합니다.
   이전 위치와 새 위치, 그림자와 배경 변화도 포함하세요. 생략하면 전체를

@@ -36,6 +36,7 @@ pub struct Window {
     clips: [32]Rect, cuts: [32]gpu.Cut, depth: i64, clip_id: i64
     history: areas.History, changes: areas.Region, partial: bool, metrics: Stats
     private visible: areas.Region, private repaired: areas.Region, started: i64
+    private shm_slot: i64
     drawing: bool, cached: bool, ready: bool, dma: bool
 }
 
@@ -265,6 +266,7 @@ fn submit(w: *Window, out: *gpu.Output, slot: i64, display: bool) -> bool {
     let transfer = if out.scanout.framebuffer == null { rendered * 4 } else { 0 }
     w.visible = w.changes
     w.repaired = repair
+    w.shm_slot = if display && !w.dma { slot } else { -1 }
     let elapsed = monotonic_ns() - w.started
     w.metrics = Stats { damage_pixels: areas.area(&w.changes), render_pixels: rendered,
                         upload_bytes: w.renderer.upload_bytes, copy_bytes: transfer + shm,
@@ -328,6 +330,10 @@ fn show_wayland(w: *Window) -> bool {
 
 pub fn read_pixels(w: *Window) -> *u8 {
     if w.arena == null || w.depth != 0 || (!w.drawing && !w.ready) { return null }
+    // SHM submission already repaired the entire tightly packed host copy.
+    // Borrow it until clear, keeping the compositor's busy mapping separate.
+    let slot = w.shm_slot
+    if w.ready && slot >= 0 && slot < w.outputs.len { return gpu.pixels(&w.outputs[slot]) }
     if !w.cached {
         // A snapshot taken mid-frame may differ from either delivered frame.
         w.history.seen[2] = false

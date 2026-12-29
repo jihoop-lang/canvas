@@ -1,4 +1,4 @@
-import "../testing/descriptors.jhp" { close_fd, attach }
+import "../testing/descriptors.jhp" { close_fd, display_pair }
 import "../wayland/mod.jhp" as wl
 import "../mod.jhp" as ui
 import "../src/region.jhp" as damage
@@ -10,23 +10,14 @@ import libjihoop.linux *
 import libjihoop.socket
 
 fn setup(w: *ui.Window) -> i64 {
-    var pair = zeroed([2]i32)
-    if socket.pair(&pair) != 0 { return -1 }
     w.arena = mem.arena()
     let s = &w.wayland
-    s.arena = mem.arena()
-    s.out = mem.alloc(s.arena, 4096)
-    if !attach(s, pair[0] as i64, 4096) { close_fd(pair[1] as i64); return -1 }
-    s.link.rights = true
-    s.configured = true
-    s.last = 20
     s.keyboard = 5
     s.clip.manager = 6
     s.clip.device = 7
     s.width = 640
     s.height = 480
-    s.scale = 120
-    pair[1] as i64
+    display_pair(s)
 }
 
 fn send(comptime T: type, fd: i64, packet: *T, sent_fd: i64) -> bool {
