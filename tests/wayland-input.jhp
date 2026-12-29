@@ -84,6 +84,125 @@ pub fn test_strokes() -> i64 {
     0
 }
 
+// Keep Shift+click and translated key modifiers in order during a buffer wait.
+pub fn test_modifier_queue() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && keymap(&w, fd) && ui.enable_dual_keyboard(&w))
+    let s = &w.wayland
+    s.pointer = 8
+    s.slots[0].id = 18
+    s.slots[0].busy = true
+    s.slots[1].busy = true
+    s.events.head = 255
+
+    // The compositor sees the whole gesture before returning a render slot.
+    var mask: [7]u32 = [5, 0x001c0004, 3, 1, 0, 0, 0]
+    var click: [6]u32 = [8, 0x00180003, 4, 9, 0x110, 1]
+    var press: [6]u32 = [5, 0x00180003, 5, 10, 30, 1]
+    var motion: [5]u32 = [8, 0x00140002, 11, 256, 512]
+    var release: [2]u32 = [18, 0x00080000]
+    expect(send(fd, &mask, -1) && send(fd, &click, -1))
+    mask[3] = 12
+    expect(send(fd, &mask, -1) && send(fd, &press, -1) && send(fd, &motion, -1))
+    mask[3] = 64
+    motion[3] = 768
+    expect(send(fd, &mask, -1) && send(fd, &motion, -1))
+    mask[3] = 0
+    click[5] = 0
+    expect(send(fd, &mask, -1) && send(fd, &click, -1) && send(fd, &release, -1))
+    expect_equal(wl.acquire(s), 0)
+
+    expect(match ui.poll(&w, 0) { ui.Click(_, _) => true, _ => false })
+    expect_equal(ui.modifiers(&w), ui.SHIFT)
+    expect(match ui.poll(&w, 0) { ui.Scan(key, down) => key == 30 && down, _ => false })
+    expect_equal(ui.modifiers(&w), ui.CTRL | ui.ALT)
+    expect(match ui.poll(&w, 0) { ui.Stroke(cp, flags) => cp == ('z' as i64) && flags == (ui.CTRL | ui.ALT), _ => false })
+    expect_equal(ui.modifiers(&w), ui.CTRL | ui.ALT)
+    // Only the final motion survives coalescing, including its modifier mask.
+    expect(match ui.poll(&w, 0) { ui.Motion(x, y) => x == 3 && y == 2, _ => false })
+    expect_equal(ui.modifiers(&w), ui.SUPER)
+    expect(match ui.poll(&w, 0) { ui.Release(_, _) => true, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+    mask[3] = 1
+    expect(send(fd, &mask, -1) && idle(&w))
+    expect_equal(ui.modifiers(&w), ui.SHIFT)
+}
+
+// A departing keyboard cannot leave a repeated key or modifiers on later clicks.
+pub fn test_modifier_focus() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && keymap(&w, fd))
+    let s = &w.wayland
+    s.seat = 9
+    s.surface = 10
+    s.pointer = 8
+    var rate: [4]u32 = [5, 0x00100005, 20, 500]
+    var leave: [4]u32 = [5, 0x00100002, 5, 10]
+    var click: [6]u32 = [8, 0x00180003, 6, 12, 0x110, 1]
+    expect(send(fd, &rate, -1) && stroke(&w, fd, 30, 5, 'Z', ui.SHIFT | ui.CTRL))
+    expect(s.keys.due > 0 && send(fd, &leave, -1) && send(fd, &click, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => !active, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+    expect_equal(s.keys.due, 0)
+    expect(match ui.poll(&w, 100) { ui.Click(_, _) => true, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+
+    // Replacing the keymap between clients must not restore the old masks.
+    expect(keymap(&w, fd))
+    expect_equal(ui.modifiers(&w), 0)
+    var enter: [5]u32 = [5, 0x00140001, 7, 10, 0]
+    var pointer_only: [3]u32 = [9, 0x000c0000, 1]
+    expect(send(fd, &enter, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => active, _ => false })
+    expect(stroke(&w, fd, 30, 8, 'z', ui.ALT))
+    expect(s.keys.due > 0 && send(fd, &pointer_only, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => !active, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+    expect_equal(s.keys.due, 0)
+}
+
+// Use both Shift keys held on entry without replaying any held key presses.
+pub fn test_held_shift() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.surface = 10
+    var enter: [8]u32 = [5, 0x00200001, 2, 10, 12, 42, 30, 54]
+    var up: [6]u32 = [5, 0x00180003, 3, 12, 42, 0]
+    var tab: [6]u32 = [5, 0x00180003, 4, 13, 15, 1]
+    expect(fd >= 0 && send(fd, &enter, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => active, _ => false })
+    expect(idle(&w) && send(fd, &up, -1) && send(fd, &tab, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 42 && !down, _ => false })
+    expect_equal(match ui.poll(&w, 100) { ui.Key(key) => key, _ => -1 }, ui.BACK_TAB)
+    up[4] = 15
+    expect(send(fd, &up, -1))
+    up[4] = 54
+    expect(send(fd, &up, -1) && send(fd, &tab, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 15 && !down, _ => false })
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 54 && !down, _ => false })
+    expect_equal(match ui.poll(&w, 100) { ui.Key(key) => key, _ => -1 }, 9)
+    // The compositor may also latch Shift for a single key without holding it.
+    var latched: [7]u32 = [5, 0x001c0004, 5, 0, 1, 0, 0]
+    up[4] = 15
+    expect(send(fd, &up, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 15 && !down, _ => false })
+    expect(send(fd, &latched, -1) && send(fd, &tab, -1))
+    expect_equal(match ui.poll(&w, 100) { ui.Key(key) => key, _ => -1 }, ui.BACK_TAB)
+    expect_equal(ui.modifiers(&w), ui.SHIFT)
+    // The held-key array must fit the packet.
+    enter[4] = 16
+    expect(send(fd, &enter, -1))
+    expect(match ui.poll(&w, 100) { ui.Failed => true, _ => false })
+}
+
 // Use a compositor keymap and repeat only while a key is held.
 pub fn test_keyboard() -> i64 {
     var w = zeroed(ui.Window)
