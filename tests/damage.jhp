@@ -21,6 +21,8 @@ pub fn test_rectangles() {
 // A full clip stack rejects one more entry and leaves its rounded ancestor intact.
 pub fn test_clips() {
     var w = zeroed(c.Window)
+    w.width = 40
+    w.height = 40
     w.scale = 120
     w.drawing = true
     let box = c.rect(0, 0, 40, 40)
@@ -33,6 +35,28 @@ pub fn test_clips() {
     expect(!c.round_clip(&w, box, 4))
     expect(c.unclip(&w) && !c.unclip(&w))
     expect(c.round_clip(&w, box, 4))
+}
+
+// A valid logical clip can extend past the coordinate limit after scaling.
+pub fn test_scaled_clips() {
+    var w = zeroed(c.Window)
+    w.width = 29
+    w.height = 17
+    w.drawing = true
+    let limit = 1048576
+    for scale in [60, 120, 150, 240, 960] {
+        w.scale = scale
+        w.clips[0] = c.physical(c.rect(0, 0, w.width, w.height), scale)
+        expect(c.clip(&w, c.rect(4, 3, limit, limit)))
+        expect_equal(w.clips[1], c.physical(c.rect(4, 3, 25, 14), scale))
+        expect(c.clip(&w, c.rect(23 - limit, 14 - limit, limit, limit)))
+        expect_equal(w.clips[2], c.physical(c.rect(4, 3, 19, 11), scale))
+        expect(!c.clip(&w, c.rect(4, 3, limit + 1, 1)))
+        expect_equal(w.depth, 2)
+        expect(c.clip(&w, c.rect(-limit, 0, limit, limit)))
+        expect_equal(w.clips[3].width, 0)
+        expect(c.unclip(&w) && c.unclip(&w) && c.unclip(&w))
+    }
 }
 
 // Round outwards at fractional scale, clipping before and after the target.

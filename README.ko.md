@@ -49,6 +49,15 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   다시 그리고 빈 사각형 하나만 넘기면 변화가 없다고 간주합니다. 허용 범위를
   벗어난 좌표는 거부합니다. 실제 픽셀로 바꿀 때 바깥쪽으로 반올림한 후
   화면 영역에 맞춰 자르고 필요하면 여러 영역을 합칩니다.
+- Wayland에서 권장하는 배율을 적용했을 때 버퍼의 한 변이 8,192픽셀을 넘으면
+  창의 논리 크기를 유지하면서 `Window.scale`을 낮춥니다. 뷰포트가 없으면
+  100% 단위로 조절합니다. 창이 작아져 권장 배율을 쓸 수 있게 되면 바로
+  복원합니다. `resize_offscreen`으로 한도를 넘는 크기를 지정하면 변경 없이
+  실패합니다.
+- 긴 스크롤 영역처럼 창보다 큰 사각형으로도 클리핑할 수 있습니다. 배율에 관계없이
+  시작 좌표는 −1,048,576부터 1,048,576까지, 너비와 높이는 각각 최대
+  1,048,576 **논리 픽셀**까지 허용합니다. `round_clip`은 스크롤해도 원래
+  사각형의 모서리를 기준으로 둥글게 자릅니다.
 - 각 출력 버퍼는 다른 버퍼를 쓰는 동안 놓친 영역을 기억합니다. 새 버퍼를 쓰거나
   크기가 바뀌거나 직전 제출에 실패하면 전체를 그립니다. 컴포지터에는 직전 화면과
   다른 영역만 보냅니다. `stats(w)`로 마지막 성공 프레임의 `damage_pixels`와
@@ -82,8 +91,8 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 
 ```sh
 jihoop test --list
-jihoop test damage wayland/dual wayland/damage
-jihoop test render/regions render/upload
+jihoop test damage wayland/dual wayland/damage wayland/scale_limit wayland/integer_scale
+jihoop test render/regions render/scaled_clips render/scale_limit render/upload
 ```
 
 마지막 명령은 Vulkan이 필요합니다. 선택 검사인 `abi/layout`은 C 컴파일러와
