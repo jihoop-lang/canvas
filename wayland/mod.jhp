@@ -298,16 +298,22 @@ pub fn present(s: *Display, index: i64, pixels: *u8, logical_width: i64, logical
 pub fn copy_text(s: *Display, data: *u8, bytes: i64) -> bool {
     let c = &s.clip
     if c.device == 0 || c.serial == 0 || bytes < 0 || bytes > events.CLIPBOARD_LIMIT || data == null { return false }
-    if !retire_source(s) { return false }
-    if c.data == null { c.data = mem.alloc(s.arena, events.CLIPBOARD_LIMIT) }
-    copy_bytes(c.data, data, bytes)
-    c.bytes = bytes
-    c.source = allocate(s)
+    let slot = source_slot(c, 0)
+    if slot == null { return false }
+    if slot.text == null { slot.text = mem.buffer(s.arena) }
+    slot.text.len = 0
+    mem.append(slot.text, data, bytes)
+    let previous = c.source
+    slot.id = allocate(s)
+    c.source = slot.id
     request(s, c.manager, 0, [c.source])
     label(s, c.source, 0, "text/plain;charset=utf-8")
     label(s, c.source, 0, "text/plain")
     label(s, c.source, 0, "UTF8_STRING")
-    request(s, c.device, 1, [c.source, c.serial])
+    // Replacing the owner first avoids advertising an empty selection
+    // between two consecutive copies.
+    request(s, c.device, 1, [c.source, c.serial]) &&
+        (previous == 0 || bare(s, previous, 1))
 }
 
 pub fn request_paste(s: *Display) -> bool {

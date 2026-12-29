@@ -133,7 +133,7 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
             return false
         }
         if op == 1 && size == 4 && p[0] > 1 && p[0] as i64 <= s.last {
-            retired_source(s, p[0] as i64, true)
+            forget_source(&s.clip, p[0] as i64)
             let n = s.free_count
             if n >= 0 && n < s.free.len {
                 s.free[n] = p[0]
@@ -143,11 +143,6 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
     } else if id == s.text.id { return text_event(s, op, p, size) }
     else if id == s.clip.device { return device_event(s, op, p, size) }
     else if id == s.clip.pending.id { return offer_event(s, op, p, size) }
-    else if id == s.clip.source { return source_event(s, op, p, size) }
-    else if op == 1 && retired_source(s, id, false) {
-        let fd = stream.take_fd(&s.link)
-        if fd >= 0 { os_close(fd) }
-    }
     else if id == s.registry && op == 0 { return global(s, p, size) }
     else if id == s.callback && op == 0 { s.callback = 0 }
     else if id == s.wm && op == 0 { return size == 4 && request(s, id, 3, [p[0] as i64]) }
@@ -186,6 +181,9 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
             if id == s.slots[i].id { s.slots[i].busy = false }
             i += 1
         }
+    } else if op == 1 || op == 2 {
+        let slot = source_slot(&s.clip, id)
+        if slot != null { return source_event(s, slot, op, p, size) }
     }
     !s.link.failed && !s.events.lost
 }
