@@ -1,0 +1,64 @@
+import "../mod.jhp" as c
+import std.string { to_c }
+import std.task { Context, jihoop, output, read, unset_env, write }
+import std.testing { expect, expect_equal, fail }
+import std.text { contains, starts_with }
+
+// Keep the physical dimensions, top-down row order and all BGRA bytes of a scaled frame.
+pub fn test_pixels(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/테스트 frame.data")
+    let path = to_c(ctx.mem, file)
+    var w = zeroed(c.Window)
+    defer c.close(&w)
+    expect(c.offscreen(&w, 4, 2) && c.resize_offscreen(&w, 4, 2, 180))
+    expect(c.clear(&w, 0x123456) && c.fill(&w, c.rect(0, 0, 2, 1), 0xabcdef))
+    expect(c.capture(&w, path))
+    let first = read(ctx, file)
+    if first.len != 126 { fail("expected 54 header bytes and 18 BGRA pixels"); return }
+    expect(starts_with(first, "BM\x7e\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00"))
+    expect(first[14..34] == "\x28\x00\x00\x00\x06\x00\x00\x00\xfd\xff\xff\xff\x01\x00\x20\x00\x00\x00\x00\x00")
+    expect(first[34] == 72 && first[54..58] == "\xef\xcd\xab\xff")
+    expect(first[122..126] == "\x56\x34\x12\xff")
+    expect(c.present(&w) && c.capture(&w, path))
+    expect_equal(read(ctx, file), first)
+    let latest = c.read_pixels(&w)
+    expect(c.capture(&w, path) && latest == c.read_pixels(&w))
+    expect(latest != null && str(slice_from(latest, 72)) == first[54..])
+}
+
+// Never publish an unopened, resized, unbalanced or closed frame over a previous result.
+pub fn test_lifecycle(ctx: *Context) {
+    let file = format(ctx.mem, f"{ctx.tmp}/frame.bmp")
+    let path = to_c(ctx.mem, file)
+    write(ctx, file, "unchanged")
+    var w = zeroed(c.Window)
+    expect(!c.capture(null, path) && !c.capture(&w, path))
+    expect(c.offscreen(&w, 3, 2))
+    expect(!c.capture(&w, path))
+    expect(c.clear(&w, 0xff2200))
+    expect(!c.capture(&w, "") && !c.capture(&w, null))
+    expect(c.clip(&w, c.rect(0, 0, 1, 1)) && !c.capture(&w, path) && c.unclip(&w))
+    expect(c.present(&w) && c.resize_offscreen(&w, 4, 2, 120))
+    expect(!c.capture(&w, path))
+    c.close(&w)
+    expect(!c.capture(&w, path))
+    expect_equal(read(ctx, file), "unchanged")
+}
+
+// Save the second tile frame on a machine without a Wayland display.
+pub fn test_tiles(ctx: *Context) {
+    unset_env(ctx, "WAYLAND_DISPLAY")
+    unset_env(ctx, "WAYLAND_SOCKET")
+    let bin = format(ctx.mem, f"{ctx.tmp}/tiles")
+    let file = format(ctx.mem, f"{ctx.tmp}/tile demo.bmp")
+    jihoop(ctx, ["build", "--offline", "examples/regions.jhp", "-o", bin])
+    expect_equal(output(ctx, [bin, "--snapshot"]).code, 1)
+    let result = output(ctx, [bin, "--snapshot", file])
+    expect_equal(result.code, 0)
+    expect(contains(result.stdout, "7200 / 421200 pixels redrawn"))
+    let bmp = read(ctx, file)
+    expect(bmp.len == 54 + 780 * 540 * 4 && starts_with(bmp, "BM"))
+    let missing = format(ctx.mem, f"{ctx.tmp}/missing/saved.bmp")
+    let bad = output(ctx, [bin, "--snapshot", missing])
+    expect(bad.code != 0 && bad.stdout == "" && contains(bad.stderr, "could not save"))
+}

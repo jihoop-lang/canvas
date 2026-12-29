@@ -35,12 +35,16 @@ fn select(w: *c.Window, current: i64, x: i64, y: i64) -> i64 {
     current
 }
 
-fn run(w: *c.Window, demo: bool) -> i64 {
+fn run(w: *c.Window, demo: bool, snapshot: *u8) -> i64 {
     var current = 41
     if !demo && !c.set_app_id(w, "io.github.jihoop-lang.canvas") { return 2 }
     if !draw(w, -1, current) { return 2 }
     if demo {
         if !draw(w, current, 54) { return 2 }
+        if snapshot != null && !c.capture(w, snapshot) {
+            put(2, "canvas could not save the snapshot\n")
+            return 1
+        }
         let s = c.stats(w)
         print_int(s.render_pixels)
         print(" / ")
@@ -83,13 +87,13 @@ fn main(argc: i64, argv: **u8) -> i64 {
         println("canvas 0.1.0")
         return 0
     }
-    let demo = argc == 2 && equal(argv[1], "--offscreen")
-    if argc > 1 && !demo { put(2, "usage: canvas [--version | --offscreen]\n"); return 1 }
+    let snapshot = argc == 3 && equal(argv[1], "--snapshot")
+    let demo = snapshot || (argc == 2 && equal(argv[1], "--offscreen"))
+    if argc > 1 && !demo { put(2, "usage: canvas [--version | --offscreen | --snapshot FILE]\n"); return 1 }
     var w = zeroed(c.Window)
     let opened = if demo { c.offscreen(&w, 780, 540) }
                  else { c.open(&w, "Canvas", 780, 540, argv + argc + 1) }
     if !opened { put(2, "canvas could not open the display or Vulkan device\n"); return 1 }
-    let result = run(&w, demo)
-    c.close(&w)
-    result
+    defer c.close(&w)
+    run(&w, demo, if snapshot { argv[2] } else { null })
 }

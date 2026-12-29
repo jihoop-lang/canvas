@@ -17,8 +17,34 @@ leaves fullscreen or quits from a window.
 ```sh
 jihoop build
 out/canvas --offscreen
+out/canvas --snapshot out/tiles.bmp
 out/canvas
 ```
+
+## Save a frame
+
+`out/canvas --snapshot out/tiles.bmp` saves the second frame of the tile
+example without opening a window. The file contains the whole 780 × 540
+picture even though only two tiles changed.
+
+![A warm orange tile in the fifth row of a dark blue grid](examples/tiles.png)
+
+With `import canvas as c`, draw a frame, balance the clips and call
+`c.capture(&w, "frame.bmp")`. The path suffix does not affect the format.
+Canvas writes the physical pixels in top-down BMP order directly from
+the BGRA8 readback, without a second full-frame copy. BMP viewers may
+ignore the alpha byte in this 32-bit format.
+
+The function returns `false` if the frame is unavailable or saving fails.
+It writes a private file in the same directory and replaces the destination
+only after a successful write and close. Encoders can share this behavior
+with `import canvas.snapshot` and `snapshot.publish(path, emit)`. The
+callback borrows a file descriptor and returns `true` for a complete image.
+Leave closing the descriptor to `publish`.
+
+Run `jihoop test snapshots/pixels snapshots/tiles` to check the saved pixels.
+
+## Add Canvas to a project
 
 For a dependency, add this entry to `dependencies()` in `project.jhp` and run
 `jihoop fetch`. [The tile example](examples/regions.jhp) shows a complete loop.
