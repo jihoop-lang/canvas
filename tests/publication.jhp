@@ -1,0 +1,54 @@
+import "../snapshot.jhp" as snapshot
+import libjihoop.linux { os_id }
+import std.io { write_all }
+import std.build { mkdir }
+import std.string { to_c }
+import std.task { Context, entries, read, write }
+import std.testing { expect, expect_equal }
+import std.text { repeat }
+
+fn incomplete(fd: i64) -> bool {
+    expect(write_all(fd, "part", 4))
+    false
+}
+
+// A partial encoder result leaves both the old capture and unrelated siblings alone.
+pub fn test_rollback(ctx: *Context) {
+    let dir = format(ctx.mem, f"{ctx.tmp}/frames")
+    mkdir(ctx, dir)
+    let pid = os_id()
+    let reserved = format(ctx.mem, f"{dir}/.canvas-capture-{pid}-0")
+    let file = format(ctx.mem, f"{dir}/saved.bmp")
+    write(ctx, reserved, "other")
+    write(ctx, file, "before")
+    expect(!snapshot.publish(to_c(ctx.mem, file), incomplete))
+    expect_equal(read(ctx, file), "before")
+    expect(!snapshot.publish(to_c(ctx.mem, dir), fn fd => write_all(fd, "frame", 5)))
+    expect_equal(read(ctx, reserved), "other")
+    expect_equal(entries(ctx, dir).len, 2)
+    expect_equal(entries(ctx, ctx.tmp).len, 1)
+}
+
+// Use a short sibling for a 255-byte leaf, and never reserve the destination itself.
+pub fn test_siblings(ctx: *Context) {
+    let dir = format(ctx.mem, f"{ctx.tmp}/frames")
+    mkdir(ctx, dir)
+    let stem = repeat(ctx.mem, "한", 83)
+    let long = format(ctx.mem, f"{dir}/{stem}12.bmp")
+    let path = to_c(ctx.mem, long)
+    let pid = os_id()
+    let first = format(ctx.mem, f"{dir}/.canvas-capture-{pid}-0")
+    for i in 1..32 {
+        write(ctx, format(ctx.mem, f"{dir}/.canvas-capture-{pid}-{i}"), "keep")
+    }
+    // Slot zero is vacant, but choosing it here would expose a partial frame.
+    expect(!snapshot.publish(to_c(ctx.mem, first), fn fd => write_all(fd, "new", 3)))
+    expect_equal(entries(ctx, dir).len, 31)
+    expect(snapshot.publish(path, fn fd => write_all(fd, "frame", 5)))
+    expect_equal(read(ctx, long), "frame")
+    write(ctx, first, "keep")
+    expect(!snapshot.publish(path, fn fd => write_all(fd, "new", 3)))
+    expect_equal(read(ctx, long), "frame")
+    expect_equal(entries(ctx, dir).len, 33)
+    for i in 0..32 { expect_equal(read(ctx, format(ctx.mem, f"{dir}/.canvas-capture-{pid}-{i}")), "keep") }
+}

@@ -16,8 +16,33 @@ Escape로 종료합니다.
 ```sh
 jihoop build
 out/canvas --offscreen
+out/canvas --snapshot out/tiles.bmp
 out/canvas
 ```
+
+## 프레임 저장
+
+`out/canvas --snapshot out/tiles.bmp`를 실행하면 창을 열지 않고 타일 예제의
+두 번째 프레임을 저장합니다. 타일 두 개만 바뀌어도 780 × 540 화면 전체가
+파일에 담깁니다.
+
+![짙은 파란색 격자의 다섯 번째 줄에서 주황색으로 강조한 타일](examples/tiles.png)
+
+`import canvas as c`로 불러와 프레임을 그리고 클리핑을 모두 해제한 뒤
+`c.capture(&w, "frame.bmp")`를
+호출하세요. 파일 확장자와 관계없이 BMP 형식으로 저장합니다. Canvas는
+화면 전체를 한 번 더 복사하지 않고 실제 해상도의 BGRA8 픽셀을 위에서
+아래로 씁니다. 일부 BMP 뷰어는 이 32비트 형식에서 알파 채널을 무시합니다.
+
+프레임을 읽지 못하거나 저장에 실패하면 `false`를 반환합니다. 같은 디렉터리에
+비공개 임시 파일을 쓰고 닫기까지 성공하면 대상 파일을 교체합니다. 다른 형식의
+인코더에서도 `import canvas.snapshot`으로 가져온 뒤 `snapshot.publish(path, emit)`를
+쓸 수 있습니다. 콜백은 빌린 파일 디스크립터에 이미지를 끝까지 썼을 때
+`true`를 반환합니다. 파일은 `publish`가 닫습니다.
+
+`jihoop test snapshots/pixels snapshots/tiles`로 저장된 픽셀을 확인할 수 있습니다.
+
+## 프로젝트에 Canvas 추가하기
 
 라이브러리로 쓸 때는 `project.jhp`의 `dependencies()`에 아래 항목을 넣고
 `jihoop fetch`를 실행합니다. 전체 동작은 [타일 예제](examples/regions.jhp)에 있습니다.
