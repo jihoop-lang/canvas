@@ -25,13 +25,15 @@ fn push(s: *Display, value: i64) {
     s.used += 4
 }
 
-fn string(s: *Display, text: *u8) {
-    let size = length(text) + 1
+// A byte view may end in the middle of a larger string. Append the
+// protocol terminator and clear the padding in our reusable send buffer.
+fn string(s: *Display, text: str) {
+    let size = text.len + 1
     let padded = (size + 3) & -4
     if s.used + padded + 4 > 4096 { s.link.failed = true; return }
     push(s, size)
-    copy_bytes(s.out + s.used, text, size)
-    var i = size
+    for i, byte in text { s.out[s.used + i] = byte }
+    var i = text.len
     while i < padded { s.out[s.used + i] = 0; i += 1 }
     s.used += padded
 }
@@ -57,18 +59,18 @@ fn bare(s: *Display, object: i64, opcode: i64) -> bool {
     finish(s, -1)
 }
 
-fn label(s: *Display, object: i64, opcode: i64, text: *u8) -> bool {
+fn label(s: *Display, object: i64, opcode: i64, text: str) -> bool {
     begin(s, object, opcode)
     string(s, text)
     finish(s, -1)
 }
 
 fn bind(s: *Display, key: i64, name: *u8, version: i64, dest: *i64) {
-    if *dest != 0 { return }
+    if *dest != 0 || name == null { return }
     *dest = allocate(s)
     begin(s, s.registry, 0)
     push(s, key)
-    string(s, name)
+    string(s, str(name))
     push(s, version)
     push(s, *dest)
     finish(s, -1);

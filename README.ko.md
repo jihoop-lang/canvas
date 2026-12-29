@@ -37,6 +37,19 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 }
 ```
 
+## 앱 ID와 창 제목
+
+`open`으로 창을 연 뒤 첫 `present` 전에 `c.set_app_id(w, "org.example.Editor")`를
+호출하세요. 컴포지터가 창을 처음 표시할 때부터 같은 앱의 창을 묶고 배치 규칙을
+적용할 수 있습니다. 데스크톱 항목의 파일 이름에서 `.desktop`을 뺀 값을 쓰세요.
+기본값은 `io.github.jihoop-lang.gui`입니다.
+
+`c.set_title(w, "메모 — 초안.txt")`를 호출하면 다시 그리지 않고 창 제목을
+바꿉니다. 두 함수는 `str`을 받아 즉시 전송합니다. 닫힌 창이나 오프스크린
+창에서는 false를 반환합니다. 올바른 UTF-8이 아니거나 NUL이 들어 있거나
+4,000바이트를 초과해도 false를 반환합니다. 창 제목은 비울 수 있지만 앱 ID는
+비울 수 없습니다.
+
 ## 그리기와 출력
 
 - 0으로 초기화한 `Window`를 `open` 또는 `offscreen`으로 열고 `clear` 뒤에

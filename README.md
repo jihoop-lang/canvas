@@ -37,6 +37,18 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 }
 ```
 
+## Window identity
+
+After `open`, call `c.set_app_id(w, "org.example.Editor")` before the first
+`present`. This lets the compositor group windows and apply placement rules
+as soon as the first buffer appears. Use the name of your desktop entry
+without `.desktop`. The default remains `io.github.jihoop-lang.gui`.
+
+Call `c.set_title(w, "Notes — draft.txt")` to update the title without a
+redraw. Both calls take a `str` and send it immediately. They return false
+for a closed or offscreen window, invalid UTF-8, an embedded NUL or more
+than 4,000 bytes. The title can be empty. The application ID cannot.
+
 ## Drawing and presentation
 
 - Start with a zeroed `Window`. Call `open` or `offscreen`, then `clear`,
