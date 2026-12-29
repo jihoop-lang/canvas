@@ -116,6 +116,7 @@ pub fn open(s: *Display, entries: **u8, title: *u8, w: i64, h: i64) -> bool {
     s.next_width = w
     s.next_height = h
     s.scale = 120
+    keys.compose_locale(&s.keys, s.arena, entries)
     if connect(s, entries, title) { return true }
     close(s)
     false

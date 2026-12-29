@@ -75,9 +75,19 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 
 `poll_with_fds` multiplexes caller-owned descriptors with input. For typed text,
 enable `enable_keyboard` (libxkbcommon) and optionally `enable_text_input`.
-Handle `Preedit` and `Commit` separately. Use `enable_raw_keyboard` to forward
-physical presses and releases, or `enable_dual_keyboard` for `Scan` followed
-by a translated `Stroke` when one exists. Repeats only produce `Stroke`.
+Handle `Preedit` and `Commit` separately.
+
+When a Compose table is available, Canvas uses the locale from `LC_ALL`,
+`LC_CTYPE` or `LANG`, in that order. On a US International keyboard, press
+the apostrophe key and then `e` to get a single `Stroke` for **é**.
+Results containing several Unicode code points arrive together in a
+`Commit`. Escape or Backspace cancels an unfinished sequence. Clicking or
+losing keyboard focus also cancels it.
+
+Use `enable_raw_keyboard` to forward physical presses and releases. With
+`enable_dual_keyboard`, each physical `Scan` can be followed by translated
+`Stroke` events, one per resulting code point. This keeps Compose output
+separate from input method commits. Repeats only produce `Stroke`.
 Do not forward both events as input to the same application.
 
 ## Checks

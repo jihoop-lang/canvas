@@ -1,5 +1,6 @@
 import "../testing/descriptors.jhp" { close_fd, attach }
 import "../wayland/mod.jhp" as wl
+import "../testing/compose.jhp" { compose_table }
 import "../mod.jhp" as ui
 import "../src/region.jhp" as damage
 import std.testing { expect, expect_equal }
@@ -51,11 +52,15 @@ fn read_exact(fd: i64, data: *u8, n: i64) -> bool {
 fn keymap(w: *ui.Window, fd: i64) -> bool {
     let layout = mem.buffer(w.arena)
     mem.append_string(layout, "xkb_keymap { xkb_keycodes { minimum=8; maximum=255;")
-    mem.append_string(layout, "<AC01>=38; <AC02>=39; <UP>=111; <FK12>=96; <HNGL>=130; };")
+    mem.append_string(layout, "<AC01>=38; <AC02>=39; <UP>=111; <FK12>=96; <HNGL>=130;")
+    mem.append_string(layout, "<DEAD>=40; <E>=41; <COMP>=42; <O>=43; <C>=44; <J>=45; <ESC>=46; <BKSP>=47; };")
     mem.append_string(layout, "xkb_types { type \"TWO_LEVEL\" { modifiers=Shift; map[Shift]=Level2; }; };")
     mem.append_string(layout, "xkb_compatibility {}; xkb_symbols {")
     mem.append_string(layout, "key <AC01> { type=\"TWO_LEVEL\", [ z, Z ] }; key <AC02> { [ Ud55c ] };")
-    mem.append_string(layout, "key <UP> { [ Up ] }; key <FK12> { [ F12 ] }; key <HNGL> { [ Hangul ] }; }; };")
+    mem.append_string(layout, "key <UP> { [ Up ] }; key <FK12> { [ F12 ] }; key <HNGL> { [ Hangul ] };")
+    mem.append_string(layout, "key <DEAD> { [ dead_acute ] }; key <E> { type=\"TWO_LEVEL\", [ e, E ] };")
+    mem.append_string(layout, "key <COMP> { [ Multi_key ] }; key <O> { [ o ] }; key <C> { [ c ] };")
+    mem.append_string(layout, "key <J> { [ j ] }; key <ESC> { [ Escape ] }; key <BKSP> { [ BackSpace ] }; }; };")
     mem.push(layout, 0)
     let file = os_memfd("test-keymap")
     let bytes = layout.len
@@ -118,6 +123,169 @@ pub fn test_keyboard() -> i64 {
     key[5] = 0
     if !send(fd, &key, -1) || !idle(&w) || k.due != 0 { return 11 }
     0
+}
+
+fn tap(fd: i64, key: u32, mask: u32) {
+    var mods: [7]u32 = [5, 0x001c0004, 3, mask, 0, 0, 0]
+    var pair: [12]u32 = [5, 0x00180003, 4, 9, key, 1, 5, 0x00180003, 5, 11, key, 0]
+    expect(send(fd, &mods, -1) && send(fd, &pair, -1))
+}
+
+fn expect_stroke(w: *ui.Window, code: i64, flags: i64) {
+    match ui.poll(w, 100) {
+        ui.Stroke(cp, mods) => { expect_equal(cp, code); expect_equal(mods, flags) }
+        _ => { expect(false) }
+    }
+}
+
+// Compose accents and symbols without emitting intermediate keystrokes.
+pub fn test_compose() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    tap(fd, 32, 0) // dead_acute
+    expect(idle(&w))
+    tap(fd, 33, 0)
+    expect_stroke(&w, 0xe9, 0)
+    tap(fd, 32, 0)
+    tap(fd, 33, 1)
+    expect_stroke(&w, 0xc9, ui.SHIFT)
+    tap(fd, 34, 0) // Compose, o, c
+    tap(fd, 35, 0)
+    expect(idle(&w))
+    tap(fd, 36, 0)
+    expect_stroke(&w, 0xa9, 0)
+    tap(fd, 32, 0)
+    tap(fd, 37, 0) // j followed by combining acute
+    match ui.poll(&w, 100) {
+        ui.Commit(data, n) => { expect(n == 3 && equal_bytes(data, "j́", n)) }
+        _ => { expect(false) }
+    }
+    expect(idle(&w))
+}
+
+// Cancel a prefix without deleting text, closing the app or changing a shortcut.
+pub fn test_compose_cancel() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    for key in [38u32, 39u32] {
+        tap(fd, 32, 0)
+        tap(fd, key, 0)
+        expect(idle(&w))
+        tap(fd, 33, 0)
+        expect_stroke(&w, 'e', 0)
+    }
+    tap(fd, 32, 0)
+    tap(fd, 103, 0)
+    expect_stroke(&w, ui.UP, 0)
+    for mask in [4u32, 8u32, 64u32] {
+        tap(fd, 32, 0)
+        tap(fd, 33, mask)
+        expect_stroke(&w, 'e', if mask == 4 { ui.CTRL } else if mask == 8 { ui.ALT } else { ui.SUPER })
+        tap(fd, 33, 0)
+        expect_stroke(&w, 'e', 0)
+    }
+    expect(idle(&w))
+}
+
+// A pending accent belongs to the original keyboard focus and layout.
+pub fn test_compose_focus() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    let s = &w.wayland
+    s.surface = 10
+    s.pointer = 9
+    tap(fd, 32, 0)
+    var focus: [9]u32 = [5, 0x00100002, 6, 10, 5, 0x00140001, 7, 10, 0]
+    expect(send(fd, &focus, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(on) => !on, _ => false })
+    expect(match ui.poll(&w, 100) { ui.Focus(on) => on, _ => false })
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+    tap(fd, 32, 0)
+    expect(idle(&w) && keymap(&w, fd))
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+    tap(fd, 32, 0)
+    var click: [6]u32 = [9, 0x00180003, 8, 9, 0x110, 1]
+    expect(send(fd, &click, -1))
+    expect(match ui.poll(&w, 100) { ui.Click(_, _) => true, _ => false })
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+}
+
+// A Wayland input method's committed text supersedes local composition.
+pub fn test_compose_ime() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    let s = &w.wayland
+    s.text.manager = 8
+    s.seat = 3
+    s.surface = 10
+    expect(ui.enable_text_input(&w, ui.PlainText))
+    var enter: [3]u32 = [21, 0x000c0000, 10]
+    expect(send(fd, &enter, -1) && idle(&w))
+    tap(fd, 32, 0)
+    var commit: [7]u32 = [21, 0x00100003, 4, 0, 21, 0x000c0005, 1]
+    copy_bytes((&commit[3]) as *u8, "한", 4)
+    expect(send(fd, &commit, -1))
+    match ui.poll(&w, 100) {
+        ui.Commit(data, n) => { expect(n == 3 && equal_bytes(data, "한", n)) }
+        _ => { expect(false) }
+    }
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+    expect(idle(&w))
+}
+
+// A dual keyboard keeps every scan and repeats only the completed scalar.
+pub fn test_compose_dual() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd) && ui.enable_dual_keyboard(&w))
+    var rate: [4]u32 = [5, 0x00100005, 20, 500]
+    expect(send(fd, &rate, -1))
+    tap(fd, 32, 0)
+    for down in [true, false] {
+        expect(match ui.poll(&w, 100) { ui.Scan(key, state) => key == 32 && down == state, _ => false })
+    }
+    let k = &w.wayland.keys
+    expect(k.due == 0 && idle(&w))
+    var key: [6]u32 = [5, 0x00180003, 6, 15, 33, 1]
+    expect(send(fd, &key, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 33 && down, _ => false })
+    expect_stroke(&w, 0xe9, 0)
+    expect(k.due > 0)
+    expect(match keys.tick(k, k.due) { ui.Stroke(cp, _) => cp == 0xe9, _ => false })
+    key[5] = 0
+    expect(send(fd, &key, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 33 && !down, _ => false })
+    expect(k.due == 0 && idle(&w))
+    // The nested compositor can forward raw input and real IME commits.
+    // Local composition must never masquerade as a second IME edit.
+    tap(fd, 32, 0)
+    tap(fd, 37, 0)
+    for down in [true, false] {
+        expect(match ui.poll(&w, 100) { ui.Scan(code, state) => code == 32 && down == state, _ => false })
+    }
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 37 && down, _ => false })
+    expect_stroke(&w, 'j', 0)
+    expect_stroke(&w, 0x301, 0)
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 37 && !down, _ => false })
+    expect(k.due == 0 && idle(&w))
 }
 
 // Transfer UTF-8 both ways and handle split writes, abandoned reads and oversized offers.
