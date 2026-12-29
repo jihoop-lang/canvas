@@ -25,8 +25,12 @@ pub fn gradient(top: i64, bottom: i64) -> Paint {
 pub fn solid(rgb: i64) -> Paint { gradient(rgb, rgb) }
 
 // Begin a frame. Capacity is retained across frames, including resizes.
-pub fn clear(w: *Window, rgb: i64) -> bool {
-    if w.arena == null { return false }
+pub fn clear(w: *Window, rgb: i64) -> bool { clear_alpha(w, rgb, 1.0) }
+
+// Vulkan clears bypass the fragment shader. Premultiply the background
+// here so a translucent frame can be composed or sampled like any image.
+pub fn clear_alpha(w: *Window, rgb: i64, opacity: f32) -> bool {
+    if w == null || w.arena == null || !(opacity >= 0.0f32 && opacity <= 1.0f32) { return false }
     w.started = monotonic_ns()
     gpu.discard_frame(&w.renderer)
     w.changes.count = 0
@@ -34,7 +38,7 @@ pub fn clear(w: *Window, rgb: i64) -> bool {
     w.renderer.upload_bytes = 0
     w.refresh = false
     if w.masks.context != null { w.masks.reset(w.masks.context) }
-    w.frame.clear = rgba(rgb, 1.0)
+    w.frame.clear = rgba(rgb, 1.0) * f32x4(opacity)
     w.frame.count = 0
     w.frame.groups = 0
     w.clips[0] = rect(0, 0, w.pixels_w, w.pixels_h)
