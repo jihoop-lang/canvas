@@ -42,7 +42,10 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 - Start with a zeroed `Window`. Call `open` or `offscreen`, then `clear`,
   describe the complete scene and `present`. Pair each `clip` or `round_clip`
   with `unclip`. `read_pixels` returns borrowed, tightly packed premultiplied
-  BGRA8. Copy it before the next frame, resize or `close`.
+  BGRA8. Treat it as read-only and copy it before the next frame, resize
+  or `close`. For Wayland SHM, call `read_pixels` after `present` to use the
+  complete submitted frame without another render or a separate readback
+  buffer. Reading mid-frame takes a separate snapshot.
 - Coordinates use logical pixels and half-open rectangles. A scale of 120 is
   100%. Each call to `damage` between clear and present adds a region that
   might have changed. Include the old and new bounds, shadows and any

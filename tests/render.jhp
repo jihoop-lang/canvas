@@ -14,6 +14,78 @@ fn frame(w: *c.Window, x: i64, old: i64) -> bool {
     c.present(w)
 }
 
+// Read the complete submitted SHM frame without a third full-size GPU output.
+pub fn test_capture() {
+    var w = zeroed(c.Window)
+    expect(c.offscreen(&w, 131, 43))
+    defer c.close(&w)
+    let s = &w.wayland
+    let fd = display_pair(s)
+    defer close_fd(fd)
+    expect(fd >= 0)
+    s.surface = 4
+    s.shm = 3
+    s.version = 4
+    s.width = w.width
+    s.height = w.height
+    expect(c.read_pixels(&w) == null)
+    var old = -1
+    // Release slot 1 twice in a row while its peer is still in use.
+    for i, slot in [0, 1, 1, 0] {
+        let x = 1 + 30 * i
+        let b = if slot == 0 { &s.slots[0] } else { &s.slots[1] }
+        b.busy = false
+        expect(frame(&w, x, old))
+        let stats = c.stats(&w)
+        expect_equal(stats.full, i < 2)
+        let pixels = c.read_pixels(&w)
+        expect(b.busy && pixels != null && b.mapping != null && pixels != b.mapping)
+        expect(equal_bytes(pixels, b.mapping, b.width * b.height * 4))
+        expect_equal((pixels as *u32)[18 * w.width + x + 5], 0xffaabbccu32)
+        expect(c.read_pixels(&w) == pixels)
+        expect_equal(c.stats(&w).frame_ns, stats.frame_ns)
+        expect_equal(w.readback.width, 0)
+        old = x
+    }
+    // A scale change retires the snapshot even before the next clear.
+    s.scale_object = 11
+    s.viewport = 12
+    var scale: [3]u32 = [11, 0x000c0000, 150]
+    expect(socket.send_all(fd, &scale[0] as *u8, 12, -1) == 12)
+    expect(match c.poll(&w, 100) { c.Redraw => true, _ => false })
+    expect(c.read_pixels(&w) == null)
+    s.slots[1].busy = false
+    expect(frame(&w, 22, old))
+    let pixels = c.read_pixels(&w)
+    expect(pixels != null && c.stats(&w).full)
+    expect(equal_bytes(pixels, s.slots[1].mapping, w.pixels_w * w.pixels_h * 4))
+    expect_equal(w.readback.width, 0)
+
+    // Mid-frame reads still use a separate target. Later draws must be
+    // visible in the submitted capture, even while both slots are busy.
+    s.slots[0].busy = false
+    expect(c.clear(&w, 0x123456))
+    let before = c.read_pixels(&w) as *u32
+    expect(before != null && before[0] == 0xff123456u32)
+    expect(c.fill(&w, c.rect(0, 0, 3, 3), 0xbc2533) && c.present(&w))
+    let after = c.read_pixels(&w) as *u32
+    expect(after != null && after[0] == 0xffbc2533u32)
+    expect(s.slots[0].busy && s.slots[1].busy)
+
+    // No new pixels on the same slot. A later failed submission must
+    // retire the snapshot instead of exposing the last successful slot.
+    s.slots[0].busy = false
+    expect(c.clear(&w, 0x123456) && c.fill(&w, c.rect(0, 0, 3, 3), 0xbc2533))
+    expect(c.damage(&w, c.rect(0, 0, 0, 0)) && c.present(&w))
+    expect_equal(c.stats(&w).render_pixels, 0)
+    let unchanged = c.read_pixels(&w)
+    expect(unchanged != null && equal_bytes(unchanged, s.slots[0].mapping, w.pixels_w * w.pixels_h * 4))
+    s.slots[0].busy = false
+    s.link.failed = true
+    expect(c.clear(&w, 0x456789) && !c.present(&w))
+    expect(c.read_pixels(&w) == null)
+}
+
 // Match a full render byte for byte with separate, overlapping and fractional updates.
 pub fn test_regions() {
     var w = zeroed(c.Window)
