@@ -19,6 +19,8 @@ struct Slot {
     mapping: *u8, dma: bool, busy: bool
 }
 
+struct Extent { width: i64, height: i64 }
+
 pub struct Display {
     arena: *mem.Arena, link: stream.Stream, out: *u8, used: i64
     last: i64, free: [128]u32, free_count: i64
@@ -32,6 +34,9 @@ pub struct Display {
     viewporter: i64, viewport: i64, scale_manager: i64, scale_object: i64, scale: i64
     dmabuf: i64, linear: bool, params: i64, created: i64
     width: i64, height: i64, next_width: i64, next_height: i64
+    fullscreen: bool, maximized: bool
+    private next_fullscreen: bool, private next_maximized: bool
+    private normal_size: Extent, private maximized_size: Extent
     x: i64, y: i64, events: events.Queue, slots: [2]Slot, next_slot: i64
 }
 
@@ -195,6 +200,24 @@ pub fn text_cursor(s: *Display, cursor: Rect) -> bool {
 
 pub fn move(s: *Display) -> bool {
     s.press != 0 && request(s, s.toplevel, 5, [s.seat, s.press])
+}
+
+fn has_toplevel(s: *Display) -> bool {
+    s != null && s.configured && s.toplevel != 0 && s.link.open && !s.link.failed
+}
+
+pub fn set_fullscreen(s: *Display, on: bool) -> bool {
+    if !has_toplevel(s) { return false }
+    // A null wl_output lets the compositor select the appropriate screen.
+    if on { request(s, s.toplevel, 11, [0]) } else { bare(s, s.toplevel, 12) }
+}
+
+pub fn set_maximized(s: *Display, on: bool) -> bool {
+    has_toplevel(s) && bare(s, s.toplevel, if on { 9 } else { 10 })
+}
+
+pub fn request_minimize(s: *Display) -> bool {
+    has_toplevel(s) && bare(s, s.toplevel, 13)
 }
 
 pub fn wait(s: *Display, timeout: i64) -> events.Event {
