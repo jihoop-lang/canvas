@@ -89,6 +89,17 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   and `present_dmabuf` must wait for release before reusing either slot.
   Close exported descriptors and keep sampled buffers alive through drawing.
 
+## Clipboard
+
+On Wayland, call `copy_text(w, data, bytes)` in response to a key or button
+event. Canvas copies up to `CLIPBOARD_LIMIT` bytes (256 KiB) of UTF-8 before
+returning. A paste that the compositor already requested keeps that selection,
+even if you copy again before the application processes the request.
+
+If `request_paste(w)` returns true, keep polling for `Clipboard(data, bytes)`.
+Only one paste can be pending per window. Use the byte count and copy the
+result before starting another paste if you need to keep it.
+
 ## Input
 
 `poll_with_fds` multiplexes caller-owned descriptors with input. For typed text,

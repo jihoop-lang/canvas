@@ -412,15 +412,7 @@ pub fn test_clipboard() -> i64 {
     if !ui.copy_text(&w, text, length(text)) { return 3 }
     var buf = zeroed([128]u32)
     let bytes = (&buf) as *u8
-    // Consume create_data_source, three MIME offers and set_selection.
-    var i = 0
-    while i < 5 {
-        if !read_exact(fd, bytes, 8) { return 4 }
-        let size = (buf[1] >> 16) as i64
-        if size > 512 || !read_exact(fd, bytes + 8, size - 8) { return 5 }
-        i += 1
-    }
-    if buf[0] != 7 || buf[2] != 21 || buf[3] != 82 { return 6 }
+    if copied(fd) != 21 { return 6 }
     var request = zeroed([6]u32)
     request[0] = 21
     request[1] = 0x00180001
@@ -453,7 +445,7 @@ pub fn test_clipboard() -> i64 {
     if !ui.request_paste(&w) || os_wait_fd(fd, POLLIN, 100) <= 0 ||
        socket.receive(fd, bytes, 512, &write_fd) != 24 || write_fd < 0 { return 18 }
     var chunk = zeroed([4096]u8)
-    i = 0
+    var i = 0
     while i < ui.CLIPBOARD_LIMIT {
         if os_write(write_fd, &chunk[0], 4096) != 4096 || !idle(&w) { return 19 }
         i += 4096
@@ -467,6 +459,129 @@ pub fn test_clipboard() -> i64 {
     selected[2] = 0
     if !send(fd, &selected, -1) || !idle(&w) || ui.request_paste(&w) { return 17 }
     0
+}
+
+// Read create_data_source, three MIME offers and set_selection.
+fn copied(fd: i64) -> u32 {
+    var packet = zeroed([128]u32)
+    let bytes = &packet[0] as *u8
+    for i in 0..5 {
+        expect(read_exact(fd, bytes, 8))
+        let size = (packet[1] >> 16) as i64
+        expect(size > 8 && size <= 512 && read_exact(fd, bytes + 8, size - 8))
+    }
+    expect(packet[0] == 7 && packet[3] == 82)
+    packet[2]
+}
+
+fn destroyed(fd: i64, source: u32) {
+    var packet = zeroed([2]u32)
+    expect(read_exact(fd, &packet[0] as *u8, 8))
+    expect(packet[0] == source && packet[1] == 0x00080001)
+}
+
+fn request_copy(fd: i64, source: u32) -> i64 {
+    var packet: [6]u32 = [source, 0x00180001, 11, 0, 0, 0]
+    copy_bytes(&packet[3] as *u8, "text/plain", 11)
+    var pair = zeroed(Pipe)
+    expect(os_pipe(&pair) == 0 && os_nonblocking(pair.read_fd, true) == 0)
+    expect(send(fd, &packet, pair.write_fd))
+    os_close(pair.write_fd)
+    pair.read_fd
+}
+
+// A paste queued before a second copy receives the first snapshot, even if dispatch comes later.
+pub fn test_clipboard_handoff() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.clip.serial = 82
+    expect(ui.copy_text(&w, "한글", 6))
+    let old = copied(fd)
+    let first = request_copy(fd, old)
+    defer close_fd(first)
+    expect(ui.copy_text(&w, "다음 글", 10))
+    expect(idle(&w))
+    let bytes = mem.alloc(w.arena, 16)
+    expect(read_exact(first, bytes, 6) && equal_bytes(bytes, "한글", 6))
+    expect_equal(os_read(first, bytes, 1), 0)
+    // Publish the replacement before destroying its predecessor.
+    let current = copied(fd)
+    expect(old != current)
+    destroyed(fd, old)
+    let second = request_copy(fd, current)
+    defer close_fd(second)
+    expect(idle(&w))
+    expect(read_exact(second, bytes, 10) && equal_bytes(bytes, "다음 글", 10))
+    expect_equal(os_read(second, bytes, 1), 0)
+}
+
+// Reuse a deleted source ID while an earlier full-size transfer still drains its pipe.
+pub fn test_clipboard_reuse() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.clip.serial = 82
+    let data = mem.alloc(w.arena, ui.CLIPBOARD_LIMIT)
+    for i in 0..ui.CLIPBOARD_LIMIT { data[i] = (65 + i % 26) as u8 }
+    expect(ui.copy_text(&w, data, ui.CLIPBOARD_LIMIT))
+    let old = copied(fd)
+    let reader = request_copy(fd, old)
+    defer close_fd(reader)
+    expect(ui.copy_text(&w, "interim", 7))
+    let interim = copied(fd)
+    destroyed(fd, old)
+    var cancelled: [2]u32 = [old, 0x00080002]
+    var deleted: [3]u32 = [1, 0x000c0001, old]
+    expect(send(fd, &cancelled, -1) && send(fd, &deleted, -1) && idle(&w))
+    expect(ui.copy_text(&w, "replacement", 11))
+    expect_equal(copied(fd), old)
+    destroyed(fd, interim)
+    let next = request_copy(fd, old)
+    defer close_fd(next)
+    let bytes = mem.alloc(w.arena, 4096)
+    expect(idle(&w) && read_exact(next, bytes, 11) && equal_bytes(bytes, "replacement", 11))
+    for i in 0..ui.CLIPBOARD_LIMIT / 4096 {
+        expect(read_exact(reader, bytes, 4096))
+        expect(equal_bytes(data + i * 4096, bytes, 4096) && idle(&w))
+    }
+    expect_equal(os_read(reader, bytes, 1), 0)
+}
+
+// A full backlog refuses a new copy without disturbing the owner and recovers on delete_id.
+pub fn test_clipboard_backlog() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.clip.serial = 82
+    var previous = 0u32
+    var first = 0u32
+    for i in 0..17 {
+        expect(ui.copy_text(&w, "keep", 4))
+        let id = copied(fd)
+        if i == 0 { first = id } else { destroyed(fd, previous) }
+        previous = id
+    }
+    expect(!ui.copy_text(&w, "refused", 7))
+    let reader = request_copy(fd, previous)
+    defer close_fd(reader)
+    let bytes = mem.alloc(w.arena, 4)
+    expect(idle(&w) && read_exact(reader, bytes, 4) && equal_bytes(bytes, "keep", 4))
+    var deleted: [3]u32 = [1, 0x000c0001, first]
+    expect(send(fd, &deleted, -1) && idle(&w))
+    expect(ui.copy_text(&w, "", 0))
+    expect_equal(copied(fd), first)
+    destroyed(fd, previous)
+    let empty = request_copy(fd, first)
+    defer close_fd(empty)
+    expect(idle(&w))
+    expect_equal(os_read(empty, bytes, 1), 0)
+    var cancelled: [2]u32 = [first, 0x00080002]
+    expect(send(fd, &cancelled, -1) && idle(&w))
+    destroyed(fd, first)
 }
 
 // Apply a Wayland IM batch at done and send the terminal caret without surrounding text.
