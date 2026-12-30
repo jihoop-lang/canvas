@@ -1,18 +1,20 @@
-# Canvas
+# Working on Canvas
 
-Follow the [Jihoop workspace guide](../.github/AGENTS.md). Read the English and
-Korean READMEs before changing the public API.
+Check `git status` and preserve local edits. Read the [README](README.md)
+and its [Korean edition](README.ko.md) before changing the public API.
 
-- Keep this library usable without a font, image codec, widget runtime or
-  compositor checkout. Keep the Vulkan and Wayland modules independent.
-- The client owns the socket and both presentation buffers. Never paint into
-  a slot until it is released. Keep a borrowed image alive through presentation.
-- A frame describes the entire picture. Damage tells the renderer which
-  pixels may differ. On a new slot, scale change or failed submission, recover
-  conservatively. Damage sent to the compositor and repairs to a reused
-  buffer can differ.
-- Use `jihoop test --list` to select tests. Use `jihoop test damage` for
-  geometry, `jihoop test wayland/dual` for raw and translated keyboard events,
-  and `jihoop test render/regions render/upload` with a Vulkan driver for pixel
-  and transfer checks. Exercise `headless/shm` in gui or `vulkan/scene` in
-  jway against the selected commit when changing shared behavior.
+- Keep Vulkan and Wayland independent. Canvas must work without fonts,
+  image codecs, widgets or a compositor checkout.
+- Describe the whole scene on every frame. Distinguish visible damage
+  from the work needed to repair a buffer. Never reuse an unreleased slot.
+- Keep borrowed images alive through presentation.
+
+For buffer reuse, run `jihoop test --offline damage/history`.
+Choose additional checks with `jihoop test --list`.
+Leave full suites to CI. Push only when authorized. Monitor CI only on request.
+
+Use the relevant section of [AGENTS-full.md](AGENTS-full.md) for
+[frames and buffers](AGENTS-full.md#frames-and-buffers),
+[input and checks](AGENTS-full.md#input-and-checks),
+[shared tools](AGENTS-full.md#shared-tools)
+or [tests and CI](AGENTS-full.md#tests-and-ci).
