@@ -2,6 +2,7 @@
 // slots belong to one thread. Only release events make a slot writable again.
 import std.arena as mem
 import std.env
+import std.utf8
 import std.io { put }
 import std.bytes { length, equal, copy_bytes }
 import libjihoop.socket
@@ -13,10 +14,15 @@ import "../src/keyboard.jhp" as keys
 import "../src/coords.jhp" { Rect }
 import "../src/region.jhp" as region
 
+const XR24 = 0x34325258
+const AR24 = 0x34325241
+
 struct Slot {
     id: i64, width: i64, height: i64
-    mapping: *u8, dma: bool, busy: bool
+    mapping: *u8, dma: bool, alpha: bool, busy: bool
 }
+
+struct Extent { width: i64, height: i64 }
 
 pub struct Display {
     arena: *mem.Arena, link: stream.Stream, out: *u8, used: i64
@@ -29,8 +35,11 @@ pub struct Display {
     cursor_manager: i64, cursor: i64, decorator: i64, decoration: i64, decorated: bool
     surface: i64, shell: i64, toplevel: i64, configured: bool, quit: bool
     viewporter: i64, viewport: i64, scale_manager: i64, scale_object: i64, scale: i64
-    dmabuf: i64, linear: bool, params: i64, created: i64
+    dmabuf: i64, linear: bool, linear_alpha: bool, alpha: bool, params: i64, created: i64
     width: i64, height: i64, next_width: i64, next_height: i64
+    fullscreen: bool, maximized: bool
+    private next_fullscreen: bool, private next_maximized: bool
+    private normal_size: Extent, private maximized_size: Extent
     x: i64, y: i64, events: events.Queue, slots: [2]Slot, next_slot: i64
 }
 
@@ -59,7 +68,7 @@ pub fn close(s: *Display) {
     *s = zeroed(Display)
 }
 
-fn connect(s: *Display, entries: **u8, title: *u8) -> bool {
+fn connect(s: *Display, entries: **u8, title: str) -> bool {
     var path = env.get(entries, "WAYLAND_DISPLAY")
     if path == null || path[0] == 0 { path = "wayland-0" }
     if path[0] != '/' {
@@ -108,14 +117,39 @@ fn connect(s: *Display, entries: **u8, title: *u8) -> bool {
     true
 }
 
-pub fn open(s: *Display, entries: **u8, title: *u8, w: i64, h: i64) -> bool {
-    if s.arena != null || title == null || length(title) > 4000 || w < 1 || h < 1 || w > 8192 || h > 8192 { return false }
+fn valid_label(value: str) -> bool {
+    if value.len > 4000 { return false }
+    var i = 0
+    while i < value.len {
+        let rune = utf8.decode_at(value, i)
+        if !rune.valid || rune.code == 0 { return false }
+        i += rune.width
+    }
+    true
+}
+
+fn metadata(s: *Display, opcode: i64, value: str) -> bool {
+    s != null && s.configured && s.toplevel != 0 && s.link.open && !s.link.failed && s.out != null &&
+        valid_label(value) && label(s, s.toplevel, opcode, value)
+}
+
+pub fn set_title(s: *Display, title: str) -> bool { metadata(s, 2, title) }
+
+pub fn set_app_id(s: *Display, id: str) -> bool {
+    id.len > 0 && metadata(s, 3, id)
+}
+
+pub fn open(s: *Display, entries: **u8, initial_title: *u8, w: i64, h: i64) -> bool {
+    if s.arena != null || initial_title == null || w < 1 || h < 1 || w > 8192 || h > 8192 { return false }
+    let title = str(initial_title)
+    if !valid_label(title) { return false }
     s.arena = mem.arena()
     s.width = w
     s.height = h
     s.next_width = w
     s.next_height = h
     s.scale = 120
+    keys.compose_locale(&s.keys, s.arena, entries)
     if connect(s, entries, title) { return true }
     close(s)
     false
@@ -126,12 +160,17 @@ pub fn minimum(s: *Display, width: i64, height: i64) -> bool {
     request(s, s.toplevel, 8, [width, height])
 }
 
+fn apply_modifiers(s: *Display) {
+    keys.update(&s.keys, s.masks[0], s.masks[1], s.masks[2], s.masks[3])
+    s.events.incoming_modifiers = s.keys.modifiers
+}
+
 fn use_keymap(s: *Display) -> bool {
     if s.keymap_size == 0 { return true }
     let ok = keys.load(&s.keys, s.keymap, s.keymap_size)
     os_close(s.keymap)
     s.keymap_size = 0
-    keys.update(&s.keys, s.masks[0], s.masks[1], s.masks[2], s.masks[3])
+    apply_modifiers(s)
     return ok
 }
 
@@ -166,12 +205,30 @@ pub fn move(s: *Display) -> bool {
     s.press != 0 && request(s, s.toplevel, 5, [s.seat, s.press])
 }
 
+fn has_toplevel(s: *Display) -> bool {
+    s != null && s.configured && s.toplevel != 0 && s.link.open && !s.link.failed
+}
+
+pub fn set_fullscreen(s: *Display, on: bool) -> bool {
+    if !has_toplevel(s) { return false }
+    // A null wl_output lets the compositor select the appropriate screen.
+    if on { request(s, s.toplevel, 11, [0]) } else { bare(s, s.toplevel, 12) }
+}
+
+pub fn set_maximized(s: *Display, on: bool) -> bool {
+    has_toplevel(s) && bare(s, s.toplevel, if on { 9 } else { 10 })
+}
+
+pub fn request_minimize(s: *Display) -> bool {
+    has_toplevel(s) && bare(s, s.toplevel, 13)
+}
+
 pub fn wait(s: *Display, timeout: i64) -> events.Event {
     let until = stream.deadline(timeout)
     while s.events.count == 0 {
         let status = dispatch(s, until)
         if status < 0 { return events.Failed }
-        if status == 0 { return events.Timeout }
+        if status == 0 { break }
     }
     events.pop(&s.events)
 }
@@ -196,18 +253,18 @@ fn available(s: *Display, index: i64, width: i64, height: i64) -> *Slot {
     &s.slots[index]
 }
 
-fn matches_slot(b: *Slot, width: i64, height: i64, dma: bool) -> bool {
-    b != null && b.id != 0 && b.width == width && b.height == height && b.dma == dma
+fn matches_slot(b: *Slot, width: i64, height: i64, dma: bool, alpha: bool) -> bool {
+    b != null && b.id != 0 && b.width == width && b.height == height && b.dma == dma && b.alpha == alpha
 }
 
 pub fn matches(s: *Display, index: i64, width: i64, height: i64, dma: bool) -> bool {
-    matches_slot(available(s, index, width, height), width, height, dma)
+    matches_slot(available(s, index, width, height), width, height, dma, s.alpha)
 }
 
 pub fn shared(s: *Display, index: i64, width: i64, height: i64) -> bool {
     let b = available(s, index, width, height)
     if b == null { return false }
-    if matches_slot(b, width, height, false) { return true }
+    if matches_slot(b, width, height, false, s.alpha) { return true }
     let size = width * height * 4
     let fd = os_memfd("jihoop-wl-shm")
     if fd < 0 { return false }
@@ -216,12 +273,13 @@ pub fn shared(s: *Display, index: i64, width: i64, height: i64) -> bool {
     if mapping < 0 { os_close(fd); return false }
     let pool = allocate(s)
     let id = allocate(s)
+    let format = if s.alpha { 0 } else { 1 } // wl_shm ARGB8888 or XRGB8888
     let ok = send_words(s, s.shm, 0, [pool, size], fd) &&
-             request(s, pool, 0, [id, 0, width, height, width * 4, 1]) && bare(s, pool, 1)
+             request(s, pool, 0, [id, 0, width, height, width * 4, format]) && bare(s, pool, 1)
     os_close(fd)
     if !ok { os_unmap(mapping as *u8, size); return false }
     drop_slot(s, b)
-    *b = Slot { id: id, width: width, height: height, mapping: mapping as *u8, dma: false, busy: false }
+    *b = Slot { id: id, width: width, height: height, mapping: mapping as *u8, dma: false, alpha: s.alpha, busy: false }
     true
 }
 
@@ -229,22 +287,27 @@ pub fn shared(s: *Display, index: i64, width: i64, height: i64) -> bool {
 // buffer can reject it without terminating the Wayland connection.
 pub fn external(s: *Display, index: i64, width: i64, height: i64, stride: i64, fd: i64) -> bool {
     let b = available(s, index, width, height)
-    if !s.linear || fd < 0 || b == null ||
+    let linear = if s.alpha { s.linear_alpha } else { s.linear }
+    if !linear || fd < 0 || b == null ||
        stride < width * 4 || stride > 0xffffffff || (stride & 3) != 0 { return false }
+    let format = if s.alpha { AR24 } else { XR24 }
     s.created = 0
     s.params = allocate(s)
     if !request(s, s.dmabuf, 1, [s.params]) ||
        !send_words(s, s.params, 1, [0, 0, stride, 0, 0], fd) ||
-       !request(s, s.params, 2, [width, height, 0x34325258, 0]) { return false }
+       !request(s, s.params, 2, [width, height, format, 0]) { return false }
     let until = stream.deadline(5000)
     while s.created == 0 {
         if dispatch(s, until) != 1 { s.link.failed = true; return false }
     }
     bare(s, s.params, 0)
     s.params = 0
-    if s.created < 0 { s.linear = false; return false }
+    if s.created < 0 {
+        if s.alpha { s.linear_alpha = false } else { s.linear = false }
+        return false
+    }
     drop_slot(s, b)
-    *b = Slot { id: s.created, width: width, height: height, mapping: null, dma: true, busy: false }
+    *b = Slot { id: s.created, width: width, height: height, mapping: null, dma: true, alpha: s.alpha, busy: false }
     true
 }
 
@@ -254,7 +317,7 @@ pub fn present(s: *Display, index: i64, pixels: *u8, logical_width: i64, logical
     let b = &s.slots[index]
     let width = b.width
     let height = b.height
-    if b.busy || b.id == 0 || width < 1 || height < 1 || !region.valid(changes, width, height) ||
+    if b.busy || b.id == 0 || b.alpha != s.alpha || width < 1 || height < 1 || !region.valid(changes, width, height) ||
        !region.valid(repair, width, height) { return false }
     if !b.dma {
         if pixels == null || b.mapping == null { return false }
@@ -298,25 +361,32 @@ pub fn present(s: *Display, index: i64, pixels: *u8, logical_width: i64, logical
 pub fn copy_text(s: *Display, data: *u8, bytes: i64) -> bool {
     let c = &s.clip
     if c.device == 0 || c.serial == 0 || bytes < 0 || bytes > events.CLIPBOARD_LIMIT || data == null { return false }
-    if !retire_source(s) { return false }
-    if c.data == null { c.data = mem.alloc(s.arena, events.CLIPBOARD_LIMIT) }
-    copy_bytes(c.data, data, bytes)
-    c.bytes = bytes
-    c.source = allocate(s)
+    let slot = source_slot(c, 0)
+    if slot == null { return false }
+    if slot.text == null { slot.text = mem.buffer(s.arena) }
+    slot.text.len = 0
+    mem.append(slot.text, data, bytes)
+    let previous = c.source
+    slot.id = allocate(s)
+    c.source = slot.id
     request(s, c.manager, 0, [c.source])
     label(s, c.source, 0, "text/plain;charset=utf-8")
     label(s, c.source, 0, "text/plain")
     label(s, c.source, 0, "UTF8_STRING")
-    request(s, c.device, 1, [c.source, c.serial])
+    // Replacing the owner first avoids advertising an empty selection
+    // between two consecutive copies.
+    request(s, c.device, 1, [c.source, c.serial]) &&
+        (previous == 0 || bare(s, previous, 1))
 }
 
 pub fn request_paste(s: *Display) -> bool {
     let c = &s.clip
-    if c.input.active || c.offer.id == 0 || c.offer.mime == null { return false }
+    let mime = c.offer.mime
+    if c.input.active || c.offer.id == 0 || mime == null { return false }
     var pair = zeroed(Pipe)
     if os_pipe(&pair) != 0 { return false }
     begin(s, c.offer.id, 1)
-    string(s, c.offer.mime)
+    string(s, str(mime))
     let ok = os_nonblocking(pair.read_fd, true) == 0 && finish(s, pair.write_fd)
     os_close(pair.write_fd)
     if !ok { os_close(pair.read_fd); return false }

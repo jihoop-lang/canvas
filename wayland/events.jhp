@@ -1,3 +1,11 @@
+fn leave_keyboard(s: *Display) {
+    s.shift = 0
+    s.keys.due = 0
+    s.masks = zeroed([4]u32)
+    apply_modifiers(s)
+    events.push(&s.events, events.Focus(false))
+}
+
 fn capabilities(s: *Display, caps: i64) -> bool {
     if (caps & 1) != 0 && s.pointer == 0 {
         s.pointer = allocate(s)
@@ -18,11 +26,10 @@ fn capabilities(s: *Display, caps: i64) -> bool {
         events.push(&s.events, events.Leave)
     }
     if (caps & 2) == 0 && s.keyboard != 0 {
+        keys.cancel_compose(&s.keys)
         bare(s, s.keyboard, 0)
         s.keyboard = 0
-        s.shift = 0
-        s.keys.due = 0
-        events.push(&s.events, events.Focus(false))
+        leave_keyboard(s)
     }
     !s.link.failed
 }
@@ -40,6 +47,8 @@ fn pointer_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
     } else if code == 3 {
         if bytes < 16 { return false }
         s.clip.serial = p[0] as i64
+        // A press can move text focus between fields in the same window.
+        if p[3] == 1 { keys.cancel_compose(&s.keys) }
         if p[2] == 0x110 {
             if p[3] == 1 {
                 s.press = p[0] as i64
@@ -61,7 +70,12 @@ fn pointer_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
     !s.link.failed
 }
 
+fn shift_mask(key: i64) -> i64 {
+    if key == 42 { 1 } else if key == 54 { 2 } else { 0 }
+}
+
 fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
+    if code == 2 { keys.cancel_compose(&s.keys) }
     if code == 0 {
         if bytes < 8 { return false }
         let fd = stream.take_fd(&s.link)
@@ -72,13 +86,20 @@ fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
         s.keymap_size = p[1] as i64
         return !s.keys.active || use_keymap(s)
     }
-    if code == 1 { events.push(&s.events, events.Focus(true)) }
-    else if code == 2 {
+    if code == 1 {
+        // wl_keyboard.enter describes held keys, not a sequence of presses.
+        // Keep the two physical Shift keys distinct for fallback Shift+Tab.
+        if bytes < 12 || p[2] as i64 != bytes - 12 { return false }
         s.shift = 0
-        s.keys.due = 0
-        events.push(&s.events, events.Focus(false))
-    }
-    else if code == 3 {
+        var i = 3
+        while i < bytes / 4 {
+            s.shift = s.shift | shift_mask(p[i] as i64)
+            i += 1
+        }
+        events.push(&s.events, events.Focus(true))
+    } else if code == 2 {
+        leave_keyboard(s)
+    } else if code == 3 {
         if bytes < 16 { return false }
         s.clip.serial = p[0] as i64
         let key = p[2] as i64
@@ -88,18 +109,19 @@ fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
             if s.raw_keyboard { return true }
         }
         if s.keys.active {
-            keys.press(&s.keys, &s.events, key + 8, down, os_millis())
+            keys.press(&s.keys, &s.events, s.arena, s.dual_keyboard, key + 8, down, os_millis())
             return true
         }
-        if key == 42 || key == 54 {
-            let mask = if key == 42 { 1 } else { 2 }
+        let mask = shift_mask(key)
+        if mask != 0 {
             if down { s.shift = s.shift | mask } else { s.shift = s.shift & (mask ^ 3) }
         }
-        events.push(&s.events, events.key(key, down, s.shift != 0))
+        let shifted = s.shift != 0 || (s.keys.modifiers & events.SHIFT) != 0
+        events.push(&s.events, events.key(key, down, shifted))
     } else if code == 4 {
         if bytes < 20 { return false }
         s.masks = [p[1], p[2], p[3], p[4]]
-        keys.update(&s.keys, p[1], p[2], p[3], p[4])
+        apply_modifiers(s)
     } else if code == 5 {
         if bytes != 8 { return false }
         s.keys.rate = if p[0] > 1000 { 1000 } else { p[0] as i64 }
@@ -109,12 +131,45 @@ fn keyboard_event(s: *Display, code: i64, p: *u32, bytes: i64) -> bool {
     true
 }
 
+// Several xdg_toplevel.configure events can precede a single surface
+// configure. Only the last proposal takes effect when its serial arrives.
+fn propose(s: *Display, p: *u32, size: i64) -> bool {
+    if size < 12 || p[0] > 8192 || p[1] > 8192 || p[2] as i64 != size - 12 { return false }
+    var fullscreen = false
+    var maximized = false
+    for i in 3..size / 4 {
+        if p[i] == 1 { maximized = true }
+        if p[i] == 2 { fullscreen = true }
+    }
+    // A zero on either axis leaves that dimension to the client. Keep
+    // normal and maximized sizes separate across a fullscreen round trip.
+    var previous = Extent { width: s.width, height: s.height }
+    if !fullscreen && !maximized && (s.fullscreen || s.maximized) && s.normal_size.width > 0 {
+        previous = s.normal_size
+    } else if !fullscreen && maximized && s.fullscreen && s.maximized_size.width > 0 {
+        previous = s.maximized_size
+    }
+    s.next_width = if p[0] == 0 { previous.width } else { p[0] as i64 }
+    s.next_height = if p[1] == 0 { previous.height } else { p[1] as i64 }
+    s.next_fullscreen = fullscreen
+    s.next_maximized = maximized
+    true
+}
+
 fn configure(s: *Display, serial: i64) -> bool {
     if !request(s, s.shell, 4, [serial]) { return false }
-    let changed = s.next_width != s.width || s.next_height != s.height
+    let changed = s.next_width != s.width || s.next_height != s.height ||
+                  s.next_fullscreen != s.fullscreen || s.next_maximized != s.maximized
     if s.next_width > 0 && s.next_height > 0 {
+        if !s.fullscreen {
+            let previous = Extent { width: s.width, height: s.height }
+            if s.maximized { s.maximized_size = previous }
+            else { s.normal_size = previous }
+        }
         s.width = s.next_width
         s.height = s.next_height
+        s.fullscreen = s.next_fullscreen
+        s.maximized = s.next_maximized
     }
     if s.configured && changed { events.push(&s.events, events.Redraw) }
     s.configured = true
@@ -133,7 +188,7 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
             return false
         }
         if op == 1 && size == 4 && p[0] > 1 && p[0] as i64 <= s.last {
-            retired_source(s, p[0] as i64, true)
+            forget_source(&s.clip, p[0] as i64)
             let n = s.free_count
             if n >= 0 && n < s.free.len {
                 s.free[n] = p[0]
@@ -143,11 +198,6 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
     } else if id == s.text.id { return text_event(s, op, p, size) }
     else if id == s.clip.device { return device_event(s, op, p, size) }
     else if id == s.clip.pending.id { return offer_event(s, op, p, size) }
-    else if id == s.clip.source { return source_event(s, op, p, size) }
-    else if op == 1 && retired_source(s, id, false) {
-        let fd = stream.take_fd(&s.link)
-        if fd >= 0 { os_close(fd) }
-    }
     else if id == s.registry && op == 0 { return global(s, p, size) }
     else if id == s.callback && op == 0 { s.callback = 0 }
     else if id == s.wm && op == 0 { return size == 4 && request(s, id, 3, [p[0] as i64]) }
@@ -156,17 +206,17 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
     else if id == s.keyboard { return keyboard_event(s, op, p, size) }
     else if id == s.dmabuf && op == 1 {
         if size != 12 { return false }
-        if p[0] == 0x34325258 && p[1] == 0 && p[2] == 0 { s.linear = true } // XR24, LINEAR
+        if p[1] == 0 && p[2] == 0 {
+            if p[0] as i64 == XR24 { s.linear = true }
+            if p[0] as i64 == AR24 { s.linear_alpha = true }
+        }
     } else if id == s.params {
         if op == 0 && size == 4 { s.created = p[0] as i64 } else { s.created = -1 }
     } else if id == s.shell && op == 0 {
         return size == 4 && configure(s, p[0] as i64)
     } else if id == s.toplevel {
-        if op == 0 {
-            if size < 12 || p[0] > 8192 || p[1] > 8192 { return false }
-            s.next_width = if p[0] == 0 { s.width } else { p[0] as i64 }
-            s.next_height = if p[1] == 0 { s.height } else { p[1] as i64 }
-        } else if op == 1 {
+        if op == 0 { return propose(s, p, size) }
+        if op == 1 {
             s.quit = true
             events.push(&s.events, events.Quit)
         }
@@ -186,6 +236,9 @@ fn receive(s: *Display, id: i64, op: i64, p: *u32, size: i64) -> bool {
             if id == s.slots[i].id { s.slots[i].busy = false }
             i += 1
         }
+    } else if op == 1 || op == 2 {
+        let slot = source_slot(&s.clip, id)
+        if slot != null { return source_event(s, slot, op, p, size) }
     }
     !s.link.failed && !s.events.lost
 }

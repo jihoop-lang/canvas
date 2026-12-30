@@ -1,5 +1,6 @@
-import "../testing/descriptors.jhp" { close_fd, attach }
+import "../testing/descriptors.jhp" { close_fd, display_pair }
 import "../wayland/mod.jhp" as wl
+import "../testing/compose.jhp" { compose_table }
 import "../mod.jhp" as ui
 import "../src/region.jhp" as damage
 import std.testing { expect, expect_equal }
@@ -10,23 +11,14 @@ import libjihoop.linux *
 import libjihoop.socket
 
 fn setup(w: *ui.Window) -> i64 {
-    var pair = zeroed([2]i32)
-    if socket.pair(&pair) != 0 { return -1 }
     w.arena = mem.arena()
     let s = &w.wayland
-    s.arena = mem.arena()
-    s.out = mem.alloc(s.arena, 4096)
-    if !attach(s, pair[0] as i64, 4096) { close_fd(pair[1] as i64); return -1 }
-    s.link.rights = true
-    s.configured = true
-    s.last = 20
     s.keyboard = 5
     s.clip.manager = 6
     s.clip.device = 7
     s.width = 640
     s.height = 480
-    s.scale = 120
-    pair[1] as i64
+    display_pair(s)
 }
 
 fn send(comptime T: type, fd: i64, packet: *T, sent_fd: i64) -> bool {
@@ -51,11 +43,15 @@ fn read_exact(fd: i64, data: *u8, n: i64) -> bool {
 fn keymap(w: *ui.Window, fd: i64) -> bool {
     let layout = mem.buffer(w.arena)
     mem.append_string(layout, "xkb_keymap { xkb_keycodes { minimum=8; maximum=255;")
-    mem.append_string(layout, "<AC01>=38; <AC02>=39; <UP>=111; <FK12>=96; <HNGL>=130; };")
+    mem.append_string(layout, "<AC01>=38; <AC02>=39; <UP>=111; <FK12>=96; <HNGL>=130;")
+    mem.append_string(layout, "<DEAD>=40; <E>=41; <COMP>=42; <O>=43; <C>=44; <J>=45; <ESC>=46; <BKSP>=47; };")
     mem.append_string(layout, "xkb_types { type \"TWO_LEVEL\" { modifiers=Shift; map[Shift]=Level2; }; };")
     mem.append_string(layout, "xkb_compatibility {}; xkb_symbols {")
     mem.append_string(layout, "key <AC01> { type=\"TWO_LEVEL\", [ z, Z ] }; key <AC02> { [ Ud55c ] };")
-    mem.append_string(layout, "key <UP> { [ Up ] }; key <FK12> { [ F12 ] }; key <HNGL> { [ Hangul ] }; }; };")
+    mem.append_string(layout, "key <UP> { [ Up ] }; key <FK12> { [ F12 ] }; key <HNGL> { [ Hangul ] };")
+    mem.append_string(layout, "key <DEAD> { [ dead_acute ] }; key <E> { type=\"TWO_LEVEL\", [ e, E ] };")
+    mem.append_string(layout, "key <COMP> { [ Multi_key ] }; key <O> { [ o ] }; key <C> { [ c ] };")
+    mem.append_string(layout, "key <J> { [ j ] }; key <ESC> { [ Escape ] }; key <BKSP> { [ BackSpace ] }; }; };")
     mem.push(layout, 0)
     let file = os_memfd("test-keymap")
     let bytes = layout.len
@@ -93,6 +89,125 @@ pub fn test_strokes() -> i64 {
     0
 }
 
+// Keep Shift+click and translated key modifiers in order during a buffer wait.
+pub fn test_modifier_queue() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && keymap(&w, fd) && ui.enable_dual_keyboard(&w))
+    let s = &w.wayland
+    s.pointer = 8
+    s.slots[0].id = 18
+    s.slots[0].busy = true
+    s.slots[1].busy = true
+    s.events.head = 255
+
+    // The compositor sees the whole gesture before returning a render slot.
+    var mask: [7]u32 = [5, 0x001c0004, 3, 1, 0, 0, 0]
+    var click: [6]u32 = [8, 0x00180003, 4, 9, 0x110, 1]
+    var press: [6]u32 = [5, 0x00180003, 5, 10, 30, 1]
+    var motion: [5]u32 = [8, 0x00140002, 11, 256, 512]
+    var release: [2]u32 = [18, 0x00080000]
+    expect(send(fd, &mask, -1) && send(fd, &click, -1))
+    mask[3] = 12
+    expect(send(fd, &mask, -1) && send(fd, &press, -1) && send(fd, &motion, -1))
+    mask[3] = 64
+    motion[3] = 768
+    expect(send(fd, &mask, -1) && send(fd, &motion, -1))
+    mask[3] = 0
+    click[5] = 0
+    expect(send(fd, &mask, -1) && send(fd, &click, -1) && send(fd, &release, -1))
+    expect_equal(wl.acquire(s), 0)
+
+    expect(match ui.poll(&w, 0) { ui.Click(_, _) => true, _ => false })
+    expect_equal(ui.modifiers(&w), ui.SHIFT)
+    expect(match ui.poll(&w, 0) { ui.Scan(key, down) => key == 30 && down, _ => false })
+    expect_equal(ui.modifiers(&w), ui.CTRL | ui.ALT)
+    expect(match ui.poll(&w, 0) { ui.Stroke(cp, flags) => cp == ('z' as i64) && flags == (ui.CTRL | ui.ALT), _ => false })
+    expect_equal(ui.modifiers(&w), ui.CTRL | ui.ALT)
+    // Only the final motion survives coalescing, including its modifier mask.
+    expect(match ui.poll(&w, 0) { ui.Motion(x, y) => x == 3 && y == 2, _ => false })
+    expect_equal(ui.modifiers(&w), ui.SUPER)
+    expect(match ui.poll(&w, 0) { ui.Release(_, _) => true, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+    mask[3] = 1
+    expect(send(fd, &mask, -1) && idle(&w))
+    expect_equal(ui.modifiers(&w), ui.SHIFT)
+}
+
+// A departing keyboard cannot leave a repeated key or modifiers on later clicks.
+pub fn test_modifier_focus() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && keymap(&w, fd))
+    let s = &w.wayland
+    s.seat = 9
+    s.surface = 10
+    s.pointer = 8
+    var rate: [4]u32 = [5, 0x00100005, 20, 500]
+    var leave: [4]u32 = [5, 0x00100002, 5, 10]
+    var click: [6]u32 = [8, 0x00180003, 6, 12, 0x110, 1]
+    expect(send(fd, &rate, -1) && stroke(&w, fd, 30, 5, 'Z', ui.SHIFT | ui.CTRL))
+    expect(s.keys.due > 0 && send(fd, &leave, -1) && send(fd, &click, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => !active, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+    expect_equal(s.keys.due, 0)
+    expect(match ui.poll(&w, 100) { ui.Click(_, _) => true, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+
+    // Replacing the keymap between clients must not restore the old masks.
+    expect(keymap(&w, fd))
+    expect_equal(ui.modifiers(&w), 0)
+    var enter: [5]u32 = [5, 0x00140001, 7, 10, 0]
+    var pointer_only: [3]u32 = [9, 0x000c0000, 1]
+    expect(send(fd, &enter, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => active, _ => false })
+    expect(stroke(&w, fd, 30, 8, 'z', ui.ALT))
+    expect(s.keys.due > 0 && send(fd, &pointer_only, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => !active, _ => false })
+    expect_equal(ui.modifiers(&w), 0)
+    expect_equal(s.keys.due, 0)
+}
+
+// Use both Shift keys held on entry without replaying any held key presses.
+pub fn test_held_shift() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.surface = 10
+    var enter: [8]u32 = [5, 0x00200001, 2, 10, 12, 42, 30, 54]
+    var up: [6]u32 = [5, 0x00180003, 3, 12, 42, 0]
+    var tab: [6]u32 = [5, 0x00180003, 4, 13, 15, 1]
+    expect(fd >= 0 && send(fd, &enter, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(active) => active, _ => false })
+    expect(idle(&w) && send(fd, &up, -1) && send(fd, &tab, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 42 && !down, _ => false })
+    expect_equal(match ui.poll(&w, 100) { ui.Key(key) => key, _ => -1 }, ui.BACK_TAB)
+    up[4] = 15
+    expect(send(fd, &up, -1))
+    up[4] = 54
+    expect(send(fd, &up, -1) && send(fd, &tab, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 15 && !down, _ => false })
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 54 && !down, _ => false })
+    expect_equal(match ui.poll(&w, 100) { ui.Key(key) => key, _ => -1 }, 9)
+    // The compositor may also latch Shift for a single key without holding it.
+    var latched: [7]u32 = [5, 0x001c0004, 5, 0, 1, 0, 0]
+    up[4] = 15
+    expect(send(fd, &up, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(key, down) => key == 15 && !down, _ => false })
+    expect(send(fd, &latched, -1) && send(fd, &tab, -1))
+    expect_equal(match ui.poll(&w, 100) { ui.Key(key) => key, _ => -1 }, ui.BACK_TAB)
+    expect_equal(ui.modifiers(&w), ui.SHIFT)
+    // The held-key array must fit the packet.
+    enter[4] = 16
+    expect(send(fd, &enter, -1))
+    expect(match ui.poll(&w, 100) { ui.Failed => true, _ => false })
+}
+
 // Use a compositor keymap and repeat only while a key is held.
 pub fn test_keyboard() -> i64 {
     var w = zeroed(ui.Window)
@@ -120,6 +235,169 @@ pub fn test_keyboard() -> i64 {
     0
 }
 
+fn tap(fd: i64, key: u32, mask: u32) {
+    var mods: [7]u32 = [5, 0x001c0004, 3, mask, 0, 0, 0]
+    var pair: [12]u32 = [5, 0x00180003, 4, 9, key, 1, 5, 0x00180003, 5, 11, key, 0]
+    expect(send(fd, &mods, -1) && send(fd, &pair, -1))
+}
+
+fn expect_stroke(w: *ui.Window, code: i64, flags: i64) {
+    match ui.poll(w, 100) {
+        ui.Stroke(cp, mods) => { expect_equal(cp, code); expect_equal(mods, flags) }
+        _ => { expect(false) }
+    }
+}
+
+// Compose accents and symbols without emitting intermediate keystrokes.
+pub fn test_compose() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    tap(fd, 32, 0) // dead_acute
+    expect(idle(&w))
+    tap(fd, 33, 0)
+    expect_stroke(&w, 0xe9, 0)
+    tap(fd, 32, 0)
+    tap(fd, 33, 1)
+    expect_stroke(&w, 0xc9, ui.SHIFT)
+    tap(fd, 34, 0) // Compose, o, c
+    tap(fd, 35, 0)
+    expect(idle(&w))
+    tap(fd, 36, 0)
+    expect_stroke(&w, 0xa9, 0)
+    tap(fd, 32, 0)
+    tap(fd, 37, 0) // j followed by combining acute
+    match ui.poll(&w, 100) {
+        ui.Commit(data, n) => { expect(n == 3 && equal_bytes(data, "j́", n)) }
+        _ => { expect(false) }
+    }
+    expect(idle(&w))
+}
+
+// Cancel a prefix without deleting text, closing the app or changing a shortcut.
+pub fn test_compose_cancel() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    for key in [38u32, 39u32] {
+        tap(fd, 32, 0)
+        tap(fd, key, 0)
+        expect(idle(&w))
+        tap(fd, 33, 0)
+        expect_stroke(&w, 'e', 0)
+    }
+    tap(fd, 32, 0)
+    tap(fd, 103, 0)
+    expect_stroke(&w, ui.UP, 0)
+    for mask in [4u32, 8u32, 64u32] {
+        tap(fd, 32, 0)
+        tap(fd, 33, mask)
+        expect_stroke(&w, 'e', if mask == 4 { ui.CTRL } else if mask == 8 { ui.ALT } else { ui.SUPER })
+        tap(fd, 33, 0)
+        expect_stroke(&w, 'e', 0)
+    }
+    expect(idle(&w))
+}
+
+// A pending accent belongs to the original keyboard focus and layout.
+pub fn test_compose_focus() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    let s = &w.wayland
+    s.surface = 10
+    s.pointer = 9
+    tap(fd, 32, 0)
+    var focus: [9]u32 = [5, 0x00100002, 6, 10, 5, 0x00140001, 7, 10, 0]
+    expect(send(fd, &focus, -1))
+    expect(match ui.poll(&w, 100) { ui.Focus(on) => !on, _ => false })
+    expect(match ui.poll(&w, 100) { ui.Focus(on) => on, _ => false })
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+    tap(fd, 32, 0)
+    expect(idle(&w) && keymap(&w, fd))
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+    tap(fd, 32, 0)
+    var click: [6]u32 = [9, 0x00180003, 8, 9, 0x110, 1]
+    expect(send(fd, &click, -1))
+    expect(match ui.poll(&w, 100) { ui.Click(_, _) => true, _ => false })
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+}
+
+// A Wayland input method's committed text supersedes local composition.
+pub fn test_compose_ime() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd))
+    let s = &w.wayland
+    s.text.manager = 8
+    s.seat = 3
+    s.surface = 10
+    expect(ui.enable_text_input(&w, ui.PlainText))
+    var enter: [3]u32 = [21, 0x000c0000, 10]
+    expect(send(fd, &enter, -1) && idle(&w))
+    tap(fd, 32, 0)
+    var commit: [7]u32 = [21, 0x00100003, 4, 0, 21, 0x000c0005, 1]
+    copy_bytes((&commit[3]) as *u8, "한", 4)
+    expect(send(fd, &commit, -1))
+    match ui.poll(&w, 100) {
+        ui.Commit(data, n) => { expect(n == 3 && equal_bytes(data, "한", n)) }
+        _ => { expect(false) }
+    }
+    tap(fd, 33, 0)
+    expect_stroke(&w, 'e', 0)
+    expect(idle(&w))
+}
+
+// A dual keyboard keeps every scan and repeats only the completed scalar.
+pub fn test_compose_dual() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && compose_table(&w.wayland.keys, w.arena) && keymap(&w, fd) && ui.enable_dual_keyboard(&w))
+    var rate: [4]u32 = [5, 0x00100005, 20, 500]
+    expect(send(fd, &rate, -1))
+    tap(fd, 32, 0)
+    for down in [true, false] {
+        expect(match ui.poll(&w, 100) { ui.Scan(key, state) => key == 32 && down == state, _ => false })
+    }
+    let k = &w.wayland.keys
+    expect(k.due == 0 && idle(&w))
+    var key: [6]u32 = [5, 0x00180003, 6, 15, 33, 1]
+    expect(send(fd, &key, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 33 && down, _ => false })
+    expect_stroke(&w, 0xe9, 0)
+    expect(k.due > 0)
+    expect(match keys.tick(k, k.due) { ui.Stroke(cp, _) => cp == 0xe9, _ => false })
+    key[5] = 0
+    expect(send(fd, &key, -1))
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 33 && !down, _ => false })
+    expect(k.due == 0 && idle(&w))
+    // The nested compositor can forward raw input and real IME commits.
+    // Local composition must never masquerade as a second IME edit.
+    tap(fd, 32, 0)
+    tap(fd, 37, 0)
+    for down in [true, false] {
+        expect(match ui.poll(&w, 100) { ui.Scan(code, state) => code == 32 && down == state, _ => false })
+    }
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 37 && down, _ => false })
+    expect_stroke(&w, 'j', 0)
+    expect_stroke(&w, 0x301, 0)
+    expect(match ui.poll(&w, 100) { ui.Scan(code, down) => code == 37 && !down, _ => false })
+    expect(k.due == 0 && idle(&w))
+}
+
 // Transfer UTF-8 both ways and handle split writes, abandoned reads and oversized offers.
 pub fn test_clipboard() -> i64 {
     var w = zeroed(ui.Window)
@@ -134,15 +412,7 @@ pub fn test_clipboard() -> i64 {
     if !ui.copy_text(&w, text, length(text)) { return 3 }
     var buf = zeroed([128]u32)
     let bytes = (&buf) as *u8
-    // Consume create_data_source, three MIME offers and set_selection.
-    var i = 0
-    while i < 5 {
-        if !read_exact(fd, bytes, 8) { return 4 }
-        let size = (buf[1] >> 16) as i64
-        if size > 512 || !read_exact(fd, bytes + 8, size - 8) { return 5 }
-        i += 1
-    }
-    if buf[0] != 7 || buf[2] != 21 || buf[3] != 82 { return 6 }
+    if copied(fd) != 21 { return 6 }
     var request = zeroed([6]u32)
     request[0] = 21
     request[1] = 0x00180001
@@ -175,7 +445,7 @@ pub fn test_clipboard() -> i64 {
     if !ui.request_paste(&w) || os_wait_fd(fd, POLLIN, 100) <= 0 ||
        socket.receive(fd, bytes, 512, &write_fd) != 24 || write_fd < 0 { return 18 }
     var chunk = zeroed([4096]u8)
-    i = 0
+    var i = 0
     while i < ui.CLIPBOARD_LIMIT {
         if os_write(write_fd, &chunk[0], 4096) != 4096 || !idle(&w) { return 19 }
         i += 4096
@@ -189,6 +459,129 @@ pub fn test_clipboard() -> i64 {
     selected[2] = 0
     if !send(fd, &selected, -1) || !idle(&w) || ui.request_paste(&w) { return 17 }
     0
+}
+
+// Read create_data_source, three MIME offers and set_selection.
+fn copied(fd: i64) -> u32 {
+    var packet = zeroed([128]u32)
+    let bytes = &packet[0] as *u8
+    for i in 0..5 {
+        expect(read_exact(fd, bytes, 8))
+        let size = (packet[1] >> 16) as i64
+        expect(size > 8 && size <= 512 && read_exact(fd, bytes + 8, size - 8))
+    }
+    expect(packet[0] == 7 && packet[3] == 82)
+    packet[2]
+}
+
+fn destroyed(fd: i64, source: u32) {
+    var packet = zeroed([2]u32)
+    expect(read_exact(fd, &packet[0] as *u8, 8))
+    expect(packet[0] == source && packet[1] == 0x00080001)
+}
+
+fn request_copy(fd: i64, source: u32) -> i64 {
+    var packet: [6]u32 = [source, 0x00180001, 11, 0, 0, 0]
+    copy_bytes(&packet[3] as *u8, "text/plain", 11)
+    var pair = zeroed(Pipe)
+    expect(os_pipe(&pair) == 0 && os_nonblocking(pair.read_fd, true) == 0)
+    expect(send(fd, &packet, pair.write_fd))
+    os_close(pair.write_fd)
+    pair.read_fd
+}
+
+// A paste queued before a second copy receives the first snapshot, even if dispatch comes later.
+pub fn test_clipboard_handoff() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.clip.serial = 82
+    expect(ui.copy_text(&w, "한글", 6))
+    let old = copied(fd)
+    let first = request_copy(fd, old)
+    defer close_fd(first)
+    expect(ui.copy_text(&w, "다음 글", 10))
+    expect(idle(&w))
+    let bytes = mem.alloc(w.arena, 16)
+    expect(read_exact(first, bytes, 6) && equal_bytes(bytes, "한글", 6))
+    expect_equal(os_read(first, bytes, 1), 0)
+    // Publish the replacement before destroying its predecessor.
+    let current = copied(fd)
+    expect(old != current)
+    destroyed(fd, old)
+    let second = request_copy(fd, current)
+    defer close_fd(second)
+    expect(idle(&w))
+    expect(read_exact(second, bytes, 10) && equal_bytes(bytes, "다음 글", 10))
+    expect_equal(os_read(second, bytes, 1), 0)
+}
+
+// Reuse a deleted source ID while an earlier full-size transfer still drains its pipe.
+pub fn test_clipboard_reuse() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.clip.serial = 82
+    let data = mem.alloc(w.arena, ui.CLIPBOARD_LIMIT)
+    for i in 0..ui.CLIPBOARD_LIMIT { data[i] = (65 + i % 26) as u8 }
+    expect(ui.copy_text(&w, data, ui.CLIPBOARD_LIMIT))
+    let old = copied(fd)
+    let reader = request_copy(fd, old)
+    defer close_fd(reader)
+    expect(ui.copy_text(&w, "interim", 7))
+    let interim = copied(fd)
+    destroyed(fd, old)
+    var cancelled: [2]u32 = [old, 0x00080002]
+    var deleted: [3]u32 = [1, 0x000c0001, old]
+    expect(send(fd, &cancelled, -1) && send(fd, &deleted, -1) && idle(&w))
+    expect(ui.copy_text(&w, "replacement", 11))
+    expect_equal(copied(fd), old)
+    destroyed(fd, interim)
+    let next = request_copy(fd, old)
+    defer close_fd(next)
+    let bytes = mem.alloc(w.arena, 4096)
+    expect(idle(&w) && read_exact(next, bytes, 11) && equal_bytes(bytes, "replacement", 11))
+    for i in 0..ui.CLIPBOARD_LIMIT / 4096 {
+        expect(read_exact(reader, bytes, 4096))
+        expect(equal_bytes(data + i * 4096, bytes, 4096) && idle(&w))
+    }
+    expect_equal(os_read(reader, bytes, 1), 0)
+}
+
+// A full backlog refuses a new copy without disturbing the owner and recovers on delete_id.
+pub fn test_clipboard_backlog() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    w.wayland.clip.serial = 82
+    var previous = 0u32
+    var first = 0u32
+    for i in 0..17 {
+        expect(ui.copy_text(&w, "keep", 4))
+        let id = copied(fd)
+        if i == 0 { first = id } else { destroyed(fd, previous) }
+        previous = id
+    }
+    expect(!ui.copy_text(&w, "refused", 7))
+    let reader = request_copy(fd, previous)
+    defer close_fd(reader)
+    let bytes = mem.alloc(w.arena, 4)
+    expect(idle(&w) && read_exact(reader, bytes, 4) && equal_bytes(bytes, "keep", 4))
+    var deleted: [3]u32 = [1, 0x000c0001, first]
+    expect(send(fd, &deleted, -1) && idle(&w))
+    expect(ui.copy_text(&w, "", 0))
+    expect_equal(copied(fd), first)
+    destroyed(fd, previous)
+    let empty = request_copy(fd, first)
+    defer close_fd(empty)
+    expect(idle(&w))
+    expect_equal(os_read(empty, bytes, 1), 0)
+    var cancelled: [2]u32 = [first, 0x00080002]
+    expect(send(fd, &cancelled, -1) && idle(&w))
+    destroyed(fd, first)
 }
 
 // Apply a Wayland IM batch at done and send the terminal caret without surrounding text.
@@ -247,6 +640,68 @@ pub fn test_text() -> i64 {
     0
 }
 
+fn expect_label(fd: i64, opcode: u32, value: str) {
+    var packet = zeroed([1024]u32)
+    let bytes = &packet[0] as *u8
+    let padded = (value.len + 4) & -4
+    let size = padded + 12
+    expect(read_exact(fd, bytes, size))
+    expect_equal(packet[0], 11u32)
+    expect_equal(packet[1], (size as u32 << 16) | opcode)
+    expect_equal(packet[2], (value.len + 1) as u32)
+    for i, byte in value { expect_equal(bytes[12 + i], byte) }
+    for i in value.len..padded { expect_equal(bytes[12 + i], 0u8) }
+}
+
+// Publish a stable application ID and change the title without committing a surface.
+pub fn test_metadata() {
+    var w = zeroed(ui.Window)
+    expect(!ui.set_title(null, "window") && !ui.set_app_id(&w, "org.example.editor"))
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && !ui.set_title(&w, "missing toplevel"))
+    w.wayland.toplevel = 11
+    let id = "org.example.editor"
+    expect(ui.set_app_id(&w, id))
+    expect_label(fd, 3, id)
+    let source = "한글 · document.txt"
+    let title = str(source[..6])
+    expect(ui.set_title(&w, title))
+    expect_label(fd, 2, title)
+    expect(ui.set_title(&w, "") && ui.set_title(&w, "Updated"))
+    expect_label(fd, 2, "")
+    expect_label(fd, 2, "Updated")
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+}
+
+// Reject malformed and oversized metadata locally without poisoning the next valid request.
+pub fn test_metadata_limits() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0)
+    w.wayland.toplevel = 11
+    var storage = zeroed([4001]u8)
+    for i in 0..storage.len { storage[i] = 'x' }
+    let long = str(storage[..])
+    expect(!ui.set_app_id(&w, ""))
+    let bad: [4]str = ["before\0after", "\xed\xa0\x80", "\xf0\x9f", long]
+    for value in bad {
+        expect(!ui.set_title(&w, value) && !ui.set_app_id(&w, value))
+    }
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+    let exact = str(long[..4000])
+    expect(ui.set_title(&w, exact))
+    expect_label(fd, 2, exact)
+    expect(ui.set_app_id(&w, "org.example.viewer"))
+    expect_label(fd, 3, "org.example.viewer")
+    w.wayland.configured = false
+    expect(!ui.set_title(&w, "offline") && !ui.set_app_id(&w, "org.example.viewer"))
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+}
+
 // Advertise the padded DMA-BUF stride while keeping the visible terminal dimensions.
 pub fn test_stride() -> i64 {
     var w = zeroed(ui.Window)
@@ -272,7 +727,117 @@ pub fn test_stride() -> i64 {
     defer close_fd(copy)
     if n != 28 || copy < 0 || packet[1] != 0x001c0001 || packet[4] != 4096 { return 5 }
     if !read_exact(fd, bytes, 24) || packet[2] != 988 || packet[3] != 668 { return 6 }
+    if packet[4] != 0x34325258 { return 7 }
     0
+}
+
+fn commit_size(w: *ui.Window, fd: i64, serial: u32) -> ui.Event {
+    var packet: [3]u32 = [10, 0x000c0000, serial]
+    expect(send(fd, &packet, -1))
+    let event = ui.poll(w, 40)
+    var ack = zeroed([3]u32)
+    expect(read_exact(fd, &ack as *u8, 12))
+    expect(ack[0] == 10 && ack[1] == 0x000c0004 && ack[2] == serial)
+    event
+}
+
+// Restore the prior maximized and windowed sizes when the compositor leaves dimensions to the client.
+pub fn test_restore_size() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0)
+    w.wayland.shell = 10
+    w.wayland.toplevel = 11
+    var large: [6]u32 = [11, 0x00180000, 1200, 900, 4, 1]
+    var full: [7]u32 = [11, 0x001c0000, 1920, 1080, 8, 1, 2]
+    var normal: [5]u32 = [11, 0x00140000, 0, 0, 0]
+    expect(send(fd, &large, -1) && idle(&w))
+    expect(w.width == 640 && !w.maximized)
+    commit_size(&w, fd, 21)
+    expect(w.width == 1200 && w.maximized && !w.fullscreen)
+    expect(send(fd, &full, -1))
+    commit_size(&w, fd, 22)
+    expect(w.width == 1920 && w.maximized && w.fullscreen)
+    large[2] = 0
+    large[3] = 0
+    expect(send(fd, &large, -1))
+    commit_size(&w, fd, 23)
+    expect_equal(w.width, 1200)
+    expect_equal(w.height, 900)
+    expect(w.maximized && !w.fullscreen)
+    expect(send(fd, &normal, -1))
+    commit_size(&w, fd, 24)
+    expect_equal(w.width, 640)
+    expect_equal(w.height, 480)
+    expect(!w.maximized && !w.fullscreen)
+
+    // A later ordinary resize becomes the new restoration point. An
+    // explicit dimension still wins on either axis independently.
+    normal[2] = 833
+    normal[3] = 611
+    expect(send(fd, &normal, -1))
+    commit_size(&w, fd, 25)
+    full[5] = 4
+    expect(send(fd, &full, -1))
+    commit_size(&w, fd, 26)
+    expect(!w.maximized && w.fullscreen)
+    normal[2] = 0
+    normal[3] = 559
+    expect(send(fd, &normal, -1))
+    commit_size(&w, fd, 27)
+    expect_equal(w.width, 833)
+    expect_equal(w.height, 559)
+}
+
+// Apply only the final proposal at xdg_surface.configure. Report state changes at a fixed size.
+pub fn test_window_state() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0)
+    w.wayland.shell = 10
+    w.wayland.toplevel = 11
+    var large: [6]u32 = [11, 0x00180000, 1200, 900, 4, 1]
+    var same: [8]u32 = [11, 0x00200000, 640, 480, 12, 4, 2, 41]
+    expect(send(fd, &large, -1) && send(fd, &same, -1) && idle(&w))
+    expect(!w.maximized && !w.fullscreen)
+    expect(match commit_size(&w, fd, 100) { ui.Redraw => true, _ => false })
+    expect(w.fullscreen && !w.maximized && w.width == 640 && w.height == 480)
+    same[5] = 3
+    expect(send(fd, &same, -1))
+    expect(match commit_size(&w, fd, 101) { ui.Timeout => true, _ => false })
+    same[6] = 1
+    expect(send(fd, &same, -1))
+    expect(match commit_size(&w, fd, 102) { ui.Redraw => true, _ => false })
+    expect(w.maximized && !w.fullscreen)
+    same[4] = 8
+    expect(send(fd, &same, -1))
+    expect(match ui.poll(&w, 40) { ui.Failed => true, _ => false })
+    expect(w.maximized && !w.fullscreen)
+}
+
+// Window requests send the xdg-shell payload without predicting the compositor's decision.
+pub fn test_window_requests() {
+    var w = zeroed(ui.Window)
+    expect(!ui.request_minimize(null) && !ui.set_maximized(&w, true) && !ui.set_fullscreen(&w, true))
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    expect(fd >= 0 && !ui.request_minimize(&w))
+    w.wayland.toplevel = 11
+    expect(ui.set_fullscreen(&w, true) && !w.fullscreen)
+    expect(ui.set_fullscreen(&w, false))
+    expect(ui.set_maximized(&w, true) && !w.maximized)
+    expect(ui.set_maximized(&w, false) && ui.request_minimize(&w))
+    let expected: [11]u32 = [11, 0x000c000b, 0, 11, 0x0008000c, 11, 0x00080009, 11, 0x0008000a, 11, 0x0008000d]
+    var got = zeroed([11]u32)
+    expect(read_exact(fd, &got as *u8, size_of([11]u32)))
+    for i, word in expected { expect_equal(got[i], word) }
+    ui.close(&w)
+    expect(!ui.set_fullscreen(&w, true) && !ui.set_maximized(&w, false) && !ui.request_minimize(&w))
 }
 
 // Forward physical transitions and exactly one translated keystroke per press.
@@ -295,6 +860,77 @@ pub fn test_dual() {
     expect(raw >= 0 && ui.enable_raw_keyboard(&w) && !ui.enable_dual_keyboard(&w))
     ui.close(&w)
     os_close(raw)
+}
+
+fn resize(w: *ui.Window, fd: i64, width: u32, height: u32) {
+    w.wayland.toplevel = 10
+    w.wayland.shell = 9
+    var config: [8]u32 = [10, 0x00140000, width, height, 0, 9, 0x000c0000, 42]
+    expect(send(fd, &config, -1))
+    expect(match ui.poll(w, 100) { ui.Redraw => true, _ => false })
+    expect_equal(w.width, width as i64)
+    expect_equal(w.height, height as i64)
+}
+
+// Fit a large window to the buffer limit and restore the preferred scale after a resize.
+pub fn test_scale_limit() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.scale_object = 11
+    s.viewport = 12
+    var prefer: [3]u32 = [11, 0x000c0000, 240]
+    expect(fd >= 0 && send(fd, &prefer, -1))
+    expect(match ui.poll(&w, 100) { ui.Redraw => true, _ => false })
+    expect_equal(w.scale, 240)
+    w.history.ready = true
+    w.cached = true
+    w.ready = true
+    resize(&w, fd, 5000, 16)
+    expect(!w.history.ready && !w.cached && !w.ready)
+    expect_equal(w.scale, 196)
+    expect_equal(w.pixels_w, 8167)
+    expect_equal(w.pixels_h, 26)
+    expect_equal(s.scale, 240)
+    // 4148 * 237 / 120 rounds down to 8192. The next scale step would overflow.
+    resize(&w, fd, 16, 4148)
+    expect_equal(w.scale, 237)
+    expect_equal(w.pixels_h, 8192)
+    resize(&w, fd, 4096, 16)
+    expect_equal(w.scale, 240)
+    expect_equal(w.pixels_w, 8192)
+}
+
+// Without a viewport, both buffer edges must be integer multiples of logical dimensions.
+pub fn test_integer_scale() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.surface = 8
+    s.version = 6
+    s.width = 3500
+    s.height = 13
+    var prefer: [3]u32 = [8, 0x000c0002, 3]
+    expect(fd >= 0 && send(fd, &prefer, -1))
+    expect(match ui.poll(&w, 100) { ui.Redraw => true, _ => false })
+    expect_equal(w.scale, 240)
+    expect_equal(w.pixels_w, 7000)
+    expect_equal(w.pixels_h, 26)
+    resize(&w, fd, 8192, 13)
+    expect_equal(w.scale, 120)
+    expect_equal(w.pixels_w, 8192)
+    expect_equal(w.pixels_h, 13)
+    resize(&w, fd, 2700, 13)
+    expect_equal(w.scale, 360)
+    expect_equal(w.pixels_w, 8100)
+    expect_equal(w.pixels_h, 39)
+    var invalid: [5]u32 = [10, 0x00140000, 8193, 13, 0]
+    expect(send(fd, &invalid, -1))
+    expect(match ui.poll(&w, 100) { ui.Failed => true, _ => false })
 }
 
 // Copy missed pixels into SHM but advertise just the current surface damage.
@@ -348,4 +984,65 @@ pub fn test_damage() {
     b.mapping = null
     ui.close(&w)
     os_close(fd)
+}
+
+// Switch between ARGB and XRGB only on released SHM slots, even at the same size.
+pub fn test_alpha_shm() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    expect(fd >= 0)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.shm = 8
+    var packet = zeroed([16]u32)
+    let bytes = (&packet) as *u8
+    expect(wl.shared(s, 0, 8, 6) && read_exact(fd, bytes, 56))
+    expect(packet[0] == 8 && packet[11] == 1)
+    let old = s.slots[0].id
+    s.slots[0].busy = true
+    s.alpha = true
+    expect(!wl.shared(s, 0, 8, 6) && s.slots[0].id == old)
+    var release: [2]u32 = [old as u32, 0x00080000]
+    expect(send(fd, &release, -1) && idle(&w))
+    expect(!wl.matches(s, 0, 8, 6, false) && wl.shared(s, 0, 8, 6))
+    expect(read_exact(fd, bytes, 64) && packet[11] == 0 && packet[14] as i64 == old)
+    expect(wl.matches(s, 0, 8, 6, false) && wl.shared(s, 0, 8, 6))
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+    s.alpha = false
+    expect(!wl.matches(s, 0, 8, 6, false) && wl.shared(s, 0, 8, 6))
+    expect(read_exact(fd, bytes, 64) && packet[11] == 1)
+}
+
+// Require a linear AR24 advertisement. Rejecting an alpha buffer keeps XR24 available.
+pub fn test_alpha_dma() {
+    var w = zeroed(ui.Window)
+    let fd = setup(&w)
+    expect(fd >= 0)
+    defer close_fd(fd)
+    defer ui.close(&w)
+    let s = &w.wayland
+    s.dmabuf = 12
+    s.alpha = true
+    let export = os_memfd("canvas-alpha")
+    expect(export >= 0)
+    defer close_fd(export)
+    var modifier: [5]u32 = [12, 0x00140001, 0x34325258, 0, 0]
+    expect(send(fd, &modifier, -1) && idle(&w) && s.linear && !s.linear_alpha)
+    expect(!wl.external(s, 0, 8, 6, 32, export))
+    modifier[2] = 0x34325241
+    modifier[4] = 1
+    expect(send(fd, &modifier, -1) && idle(&w) && !s.linear_alpha)
+    modifier[4] = 0
+    expect(send(fd, &modifier, -1) && idle(&w) && s.linear_alpha)
+    var created: [3]u32 = [21, 0x000c0000, 0xff000001]
+    expect(send(fd, &created, -1) && wl.external(s, 0, 8, 6, 32, export))
+    var packet = zeroed([18]u32)
+    expect(read_exact(fd, (&packet) as *u8, 72) && packet[14] == 0x34325241)
+    expect(wl.matches(s, 0, 8, 6, true))
+    var rejected: [2]u32 = [22, 0x00080001]
+    expect(send(fd, &rejected, -1) && !wl.external(s, 1, 8, 6, 32, export))
+    expect(!s.linear_alpha && s.linear && !s.link.failed)
+    s.alpha = false
+    expect(!wl.matches(s, 0, 8, 6, true))
 }

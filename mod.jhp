@@ -1,5 +1,6 @@
 // Standalone Vulkan and Wayland entry point. No fonts, codecs or widgets.
 pub import "src/api.jhp" *
+pub import "snapshot.jhp" { capture }
 import "src/window.jhp" { initialize }
 
 // On Linux, pass argv + argc + 1 to use the process's display settings.

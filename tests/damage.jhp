@@ -1,5 +1,6 @@
 import "../src/region.jhp" as a
 import "../mod.jhp" as c
+import std.arena as mem
 import std.testing { expect, expect_equal }
 
 // Borrow just the occupied rectangles and reject counts outside the backing array.
@@ -21,6 +22,8 @@ pub fn test_rectangles() {
 // A full clip stack rejects one more entry and leaves its rounded ancestor intact.
 pub fn test_clips() {
     var w = zeroed(c.Window)
+    w.width = 40
+    w.height = 40
     w.scale = 120
     w.drawing = true
     let box = c.rect(0, 0, 40, 40)
@@ -33,6 +36,28 @@ pub fn test_clips() {
     expect(!c.round_clip(&w, box, 4))
     expect(c.unclip(&w) && !c.unclip(&w))
     expect(c.round_clip(&w, box, 4))
+}
+
+// A valid logical clip can extend past the coordinate limit after scaling.
+pub fn test_scaled_clips() {
+    var w = zeroed(c.Window)
+    w.width = 29
+    w.height = 17
+    w.drawing = true
+    let limit = 1048576
+    for scale in [60, 120, 150, 240, 960] {
+        w.scale = scale
+        w.clips[0] = c.physical(c.rect(0, 0, w.width, w.height), scale)
+        expect(c.clip(&w, c.rect(4, 3, limit, limit)))
+        expect_equal(w.clips[1], c.physical(c.rect(4, 3, 25, 14), scale))
+        expect(c.clip(&w, c.rect(23 - limit, 14 - limit, limit, limit)))
+        expect_equal(w.clips[2], c.physical(c.rect(4, 3, 19, 11), scale))
+        expect(!c.clip(&w, c.rect(4, 3, limit + 1, 1)))
+        expect_equal(w.depth, 2)
+        expect(c.clip(&w, c.rect(-limit, 0, limit, limit)))
+        expect_equal(w.clips[3].width, 0)
+        expect(c.unclip(&w) && c.unclip(&w) && c.unclip(&w))
+    }
 }
 
 // Round outwards at fractional scale, clipping before and after the target.
@@ -66,6 +91,81 @@ pub fn test_limits() {
     expect_equal(a.area(&r), 207)
 }
 
+fn separate(r: *a.Region) {
+    let boxes = a.rectangles(r)
+    for i, b in boxes {
+        for j in 0..i { expect_equal(c.intersect(b, boxes[j]).width, 0) }
+    }
+}
+
+fn covered(r: *a.Region, b: c.Rect) {
+    var area = 0
+    for other in a.rectangles(r) {
+        let common = c.intersect(b, other)
+        area += common.width * common.height
+    }
+    expect_equal(area, b.width * b.height)
+}
+
+// A moving crosshair redraws the two sets of thin bars without their unused corners.
+pub fn test_crossing() {
+    let horizontal = c.rect(0, 540, 1920, 2)
+    let vertical = c.rect(960, 0, 2, 1080)
+    let next_h = c.rect(0, 604, 1920, 2)
+    let next_v = c.rect(1046, 0, 2, 1080)
+    for reverse in [false, true] {
+        var r = zeroed(a.Region)
+        a.add(&r, if reverse { vertical } else { horizontal })
+        a.add(&r, if reverse { horizontal } else { vertical })
+        expect_equal(a.area(&r), 2 * (1920 + 1080) - 4)
+        a.add(&r, next_h)
+        a.add(&r, next_v)
+        expect_equal(a.area(&r), 4 * (1920 + 1080) - 16)
+        separate(&r)
+        for strip in [horizontal, vertical, next_h, next_v] { covered(&r, strip) }
+    }
+}
+
+// Sparse updates retain full coverage without turning the seventeenth marker into a full frame.
+pub fn test_sparse() {
+    var r = zeroed(a.Region)
+    var markers = zeroed([60]c.Rect)
+    for i in 0..markers.len {
+        markers[i] = c.rect((i % 10) * 210, (i / 10) * 210, 8, 8)
+        a.add(&r, markers[i])
+        expect(a.valid(&r, 1920, 1080))
+        separate(&r)
+        for j in 0..i + 1 { covered(&r, markers[j]) }
+        expect(a.area(&r) < 1920 * 1080 / 16)
+    }
+}
+
+// Include every missed strip when a new change crosses one or sixteen of them.
+pub fn test_partition() {
+    let column = c.rect(960, 0, 2, 1080)
+    var h = zeroed(a.History)
+    var unchanged = zeroed(a.Region)
+    a.finish(&h, 0, &unchanged)
+    a.finish(&h, 1, &unchanged)
+    var row = zeroed(a.Region)
+    a.add(&row, c.rect(0, 30, 1920, 2))
+    a.finish(&h, 1, &row)
+    var change = zeroed(a.Region)
+    a.add(&change, column)
+    var repair = a.repair(&h, 0, &change, 1920, 1080)
+    expect_equal(a.area(&repair), 5996)
+    expect_equal(a.area(&h.stale[0]), 3840)
+    for i in 1..16 {
+        row.boxes[0].y = 30 + 66 * i
+        a.finish(&h, 1, &row)
+    }
+    repair = a.repair(&h, 0, &change, 1920, 1080)
+    separate(&repair)
+    covered(&repair, column)
+    for i in 0..16 { covered(&repair, c.rect(0, 30 + 66 * i, 1920, 2)) }
+    expect_equal(h.stale[0].count, 16)
+}
+
 // Repair only what a released slot has missed, including repeated use of its peer.
 pub fn test_history() {
     var h = zeroed(a.History)
@@ -88,4 +188,32 @@ pub fn test_history() {
     expect_equal(a.area(&h.stale[0]), 0)
     expect_equal(a.area(&h.stale[1]), 15)
     expect(h.ready && !h.seen[2])
+}
+
+// A clipped path uses frame capacity only for segments that can paint.
+pub fn test_line_bounds() {
+    var w = zeroed(c.Window)
+    w.arena = mem.arena()
+    defer mem.release(w.arena)
+    w.renderer.side = 1
+    w.width = 72
+    w.height = 38
+    w.pixels_w = 72
+    w.pixels_h = 38
+    w.scale = 120
+    expect(c.clear(&w, 0) && c.clip(&w, c.rect(20, 10, 16, 16)))
+    for i in 0..4096 {
+        expect(c.line(&w, -i, 0, 72, 0, 1.0, 0xffffff))
+    }
+    // The bounding rectangle covers the window but the diagonal misses it.
+    expect(c.line(&w, -1048576, -1048320, 1048320, 1048576, 2.0, 0xffffff))
+    expect_equal(w.frame.count, 0)
+    expect_equal(w.capacity, 0)
+    expect(!c.line(&w, -1048577, 0, 72, 0, 1.0, 0xffffff))
+    expect(!c.line(&w, 0, 0, 72, 0, 0.0, 0xffffff))
+    // A thick stroke can reach into the clip even if its centerline misses.
+    expect(c.line(&w, 4, 8, 68, 8, 6.0, 0xffffff))
+    expect(c.line(&w, 22, 12, 22, 12, 2.0, 0xffffff))
+    expect_equal(w.frame.count, 2)
+    expect(c.unclip(&w))
 }

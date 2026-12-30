@@ -1,11 +1,13 @@
 // wl_data_device version 1. Offers and copies are UTF-8 only. Transfer
 // pipes stay nonblocking so one slow application cannot stall the display.
 struct Offer { id: i64, mime: *u8 }
+struct Source { id: i64, text: *mem.Buffer }
 struct Transfer { active: bool, fd: i64, data: *u8, bytes: i64, offset: i64 }
 struct Clipboard {
     manager: i64, device: i64, serial: i64
-    pending: Offer, offer: Offer, source: i64, data: *u8, bytes: i64
-    input: Transfer, output: [4]Transfer, retired: [16]i64
+    pending: Offer, offer: Offer, source: i64
+    // One owner and up to sixteen replaced sources awaiting delete_id.
+    copies: [17]Source, input: Transfer, output: [4]Transfer
 }
 
 fn end_transfer(t: *Transfer) {
@@ -74,11 +76,33 @@ fn send_chunk(t: *Transfer) {
     end_transfer(t)
 }
 
-fn source_event(s: *Display, op: i64, p: *u32, size: i64) -> bool {
+// A send for the previous selection can already be in the socket when
+// the next copy is made. Keep its bytes with its ID until the server has
+// acknowledged destruction. ID zero finds a reusable slot.
+fn source_slot(c: *Clipboard, id: i64) -> *Source {
+    for i in 0..c.copies.len {
+        if c.copies[i].id == id { return &c.copies[i] }
+    }
+    null
+}
+
+fn forget_source(c: *Clipboard, id: i64) {
+    let slot = source_slot(c, id)
+    if slot == null { return }
+    slot.id = 0
+    slot.text.len = 0
+    if c.source == id { c.source = 0 }
+}
+
+fn source_event(s: *Display, slot: *Source, op: i64, p: *u32, size: i64) -> bool {
     let c = &s.clip
     if op == 2 {
-        bare(s, c.source, 1)
-        c.source = 0
+        // Replaced sources already have a destroy request in flight.
+        if slot.id == c.source {
+            bare(s, c.source, 1)
+            c.source = 0
+        }
+        slot.text.len = 0
     } else if op == 1 {
         let fd = stream.take_fd(&s.link)
         if fd < 0 { return false }
@@ -92,35 +116,12 @@ fn source_event(s: *Display, op: i64, p: *u32, size: i64) -> bool {
         if t.data == null { t.data = mem.alloc(s.arena, events.CLIPBOARD_LIMIT) }
         t.fd = fd
         t.active = true
-        t.bytes = c.bytes
-        copy_bytes(t.data, c.data, c.bytes)
+        // A blocked writer may outlive delete_id and reuse of this slot.
+        t.bytes = slot.text.len
+        copy_bytes(t.data, slot.text.data, t.bytes)
         send_chunk(t)
     }
     !s.link.failed
-}
-
-fn retire_source(s: *Display) -> bool {
-    let c = &s.clip
-    if c.source == 0 { return true }
-    var i = 0
-    while i < 16 && c.retired[i] != 0 { i += 1 }
-    if i == 16 { return false }
-    c.retired[i] = c.source
-    bare(s, c.source, 1)
-    c.source = 0
-    !s.link.failed
-}
-
-fn retired_source(s: *Display, id: i64, deleted: bool) -> bool {
-    var i = 0
-    while i < 16 {
-        if s.clip.retired[i] == id {
-            if deleted { s.clip.retired[i] = 0 }
-            return true
-        }
-        i += 1
-    }
-    false
 }
 
 fn read_chunk(s: *Display) {

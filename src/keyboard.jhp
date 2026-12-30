@@ -1,13 +1,17 @@
 // Translate the display server's keymap into Unicode scalars and named
 // controls. Applications opt in so physical Key/Scan users keep their API.
 import "events.jhp" as e
+import std.arena as mem
+import std.env
 import std.ffi
+import std.utf8
 import libjihoop.linux { os_fd_info, os_unmap }
 import libjihoop.numbers { LINUX_NR_MMAP }
 
 pub struct Keyboard {
     active: bool, lib: *u8, state: *u8
     modifiers: i64, rate: i64, delay: i64, repeat: i64, due: i64
+    private compose: Compose, private repeated_symbol: i64
     unicode: cfn(u32) -> u32
     release: cfn(*u8)
     update: cfn(*u8, u32, u32, u32, u32, u32, u32) -> u32
@@ -17,6 +21,7 @@ pub struct Keyboard {
 }
 
 pub fn close(k: *Keyboard) {
+    if k.compose.state != null { k.compose.release(k.compose.state) }
     if k.state != null { k.release(k.state) }
     if k.lib != null { ffi.close(k.lib) }
     *k = zeroed(Keyboard)
@@ -54,6 +59,7 @@ fn compile(k: *Keyboard, data: *u8) -> *u8 {
     let ctx = context(0)
     if ctx == null { return null }
     let map = parse(ctx, data, 1, 0)
+    if map != null && k.compose.state == null { open_compose(k, ctx) }
     drop_context(ctx)
     if map == null { return null }
     let state = create(map)
@@ -72,6 +78,7 @@ pub fn load(k: *Keyboard, fd: i64, bytes: i64) -> bool {
     let next = if data[bytes - 1] == 0 { compile(k, data) } else { null }
     os_unmap(data, bytes)
     if next == null { return false }
+    cancel_compose(k)
     if k.state != null { k.release(k.state) }
     k.state = next
     k.due = 0
@@ -113,18 +120,62 @@ fn translate(k: *Keyboard, sym: i64) -> i64 {
     k.unicode(sym as u32) as i64
 }
 
-pub fn press(k: *Keyboard, q: *e.Queue, key: i64, down: bool, now: i64) {
+pub fn compose_locale(k: *Keyboard, a: *mem.Arena, entries: **u8) {
+    let names: [3]*u8 = ["LC_ALL", "LC_CTYPE", "LANG"]
+    for name in names {
+        let value = env.nonempty(entries, name)
+        if value != null { k.compose.locale = mem.join(a, value, ""); return }
+    }
+}
+
+// Borrow the XKB table. The per-keyboard state retains its own reference.
+pub fn attach_compose(k: *Keyboard, table: *u8) -> bool {
+    let c = &k.compose
+    if !k.active || table == null || c.state != null { return false }
+    var create: cfn(*u8, u32) -> *u8 = null
+    if !ffi.bind(k.lib, "xkb_compose_state_new", &create) ||
+        !ffi.bind(k.lib, "xkb_compose_state_unref", &c.release) ||
+        !ffi.bind(k.lib, "xkb_compose_state_feed", &c.feed) ||
+        !ffi.bind(k.lib, "xkb_compose_state_get_status", &c.status) ||
+        !ffi.bind(k.lib, "xkb_compose_state_get_one_sym", &c.symbol) ||
+        !ffi.bind(k.lib, "xkb_compose_state_get_utf8", &c.text_utf8) ||
+        !ffi.bind(k.lib, "xkb_compose_state_reset", &c.reset) { return false }
+    c.state = create(table, 0)
+    c.state != null
+}
+
+pub fn cancel_compose(k: *Keyboard) {
+    if k.compose.state != null { k.compose.reset(k.compose.state) }
+}
+
+include "compose.jhp"
+
+pub fn press(k: *Keyboard, q: *e.Queue, a: *mem.Arena, dual: bool, key: i64, down: bool, now: i64) {
     if k.state == null { return }
     if !down {
         if k.repeat == key { k.due = 0 }
         return
     }
-    let code = translate(k, k.lookup(k.state, key as u32) as i64)
+    let sym = k.lookup(k.state, key as u32)
+    var composed = 0
+    match compose_key(k, a, sym) {
+        Plain => {}
+        Consumed => { k.due = 0; return }
+        Sequence(data, n) => {
+            k.due = 0
+            if dual { compose_strokes(q, data, n, k.modifiers) }
+            else { e.input_text(q, a, data, n, false, 0, 0) }
+            return
+        }
+        Combined(value) => { composed = value }
+    }
+    let code = if composed != 0 { composed } else { translate(k, sym as i64) }
     if code == 0 { return }
     e.push(q, e.Stroke(code, k.modifiers))
     k.due = 0
     if k.rate > 0 && k.repeats(k.keymap(k.state), key as u32) != 0 {
         k.repeat = key
+        k.repeated_symbol = composed
         k.due = now + k.delay
     }
 }
@@ -132,7 +183,8 @@ pub fn press(k: *Keyboard, q: *e.Queue, key: i64, down: bool, now: i64) {
 pub fn tick(k: *Keyboard, now: i64) -> e.Event {
     if k.due == 0 || k.due > now || k.state == null || k.rate <= 0 { return e.Timeout }
     k.due = now + 1000 / k.rate
-    let code = translate(k, k.lookup(k.state, k.repeat as u32) as i64)
+    let code = if k.repeated_symbol != 0 { k.repeated_symbol }
+    else { translate(k, k.lookup(k.state, k.repeat as u32) as i64) }
     if code != 0 { return e.Stroke(code, k.modifiers) }
     e.Timeout
 }

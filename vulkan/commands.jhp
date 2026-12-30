@@ -86,7 +86,55 @@ fn rectangle(x: i64, y: i64, width: i64, height: i64) -> vk.Rect2D {
     }
 }
 
-fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect) {
+// Compare against the vertex shader's outer corners, including any soft
+// edge padding. Leave rotated or reflected quads to the scissor.
+fn outside(q: *Quad, box: f32x4) -> bool {
+    let f = q.frame
+    let e = q.effect
+    if f[3] != 0.0f32 || e[0] != 0.0f32 || f[2] < 0.0f32 || e[1] < 0.0f32 { return false }
+    f[0] > box[2] || f[1] > box[3] || f[0] + f[2] < box[0] || f[1] + e[1] < box[1]
+}
+
+// A clip can contain a whole page of glyphs. Trim each partial pass to
+// the runs that can touch the repair, preserving paint order.
+fn draw_batch(r: *Renderer, frame: *Frame, b: *Batch, whole: bool, box: f32x4, used: *i64) {
+    if whole || b.count <= 2 {
+        r.d.cmdDraw(r.commands, 4, b.count as u32, 0, b.first as u32)
+        return
+    }
+    let end = b.first + b.count
+    var start = b.first
+    while start < end && outside(frame.quads + start, box) { start += 1 }
+    if start == end { return }
+    var last = end
+    while last > start && outside(frame.quads + (last - 1), box) { last -= 1 }
+    // If there are gaps, pack into spare vertex storage. A submitted draw
+    // must keep its range until the whole command buffer completes. If the
+    // batch does not fit, draw the original contiguous range instead.
+    let limit = r.vertices.size / size_of(Quad)
+    let head = *used
+    var stop = start + 1
+    while stop < last && !outside(frame.quads + stop, box) { stop += 1 }
+    if stop < last && limit - head >= 2 {
+        let dst = r.vertices.mapped as *Quad
+        var cursor = head
+        for i in start..last {
+            let q = frame.quads + i
+            if outside(q, box) { continue }
+            if cursor >= limit { cursor = head; break }
+            dst[cursor] = *q
+            cursor += 1
+        }
+        if cursor > head {
+            *used = cursor
+            start = head
+            last = cursor
+        }
+    }
+    r.d.cmdDraw(r.commands, 4, (last - start) as u32, 0, start as u32)
+}
+
+fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect, used: *i64) {
     let d = &r.d
     let cmd = r.commands
     let rgba = frame.clear
@@ -107,6 +155,11 @@ fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect) {
         var offset = 0u64
         d.cmdSetViewport(cmd, 0, 1, &viewport)
         d.cmdBindPipeline(cmd, 0, r.pipeline)
+        // Expand by one device pixel to tolerate viewport rounding at edges.
+        let sx = 2.0f32 / viewport.width
+        let sy = 2.0f32 / viewport.height
+        let edges = f32x4((box.x - 1) as f32 * sx, (box.y - 1) as f32 * sy,
+                          (box.x + box.width + 1) as f32 * sx, (box.y + box.height + 1) as f32 * sy) - f32x4(1.0)
         var bound = -1
         d.cmdBindVertexBuffers(cmd, 0, 1, &r.vertices.handle, &offset)
         var i = 0
@@ -122,7 +175,7 @@ fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect) {
             var clip = rectangle(visible.x, visible.y, visible.width, visible.height)
             d.cmdSetScissor(cmd, 0, 1, &clip)
             d.cmdPushConstants(cmd, r.layout, 16, 0, CUT_BYTES, (&b.cut) as *u8)
-            d.cmdDraw(cmd, 4, b.count as u32, 0, b.first as u32)
+            draw_batch(r, frame, b, b.width == visible.width && b.height == visible.height, edges, used)
             i += 1
         }
     }
@@ -181,14 +234,15 @@ fn record(r: *Renderer, out: *Output, frame: *Frame, boxes: []Rect) -> bool {
         copy_bytes(r.upload.mapped, frame.atlas as *u8, frame.rows * r.side * 4)
         transfer(r, &r.atlas, &r.upload, r.side, frame.rows)
     }
+    var used = frame.count
     external_samples(r, frame, true)
     if out.scanout.framebuffer != null {
         let image = out.scanout.color.image
         if out.external { ownership(r, image, true, TRANSFER_SOURCE, 0x400, 0x180) }
-        for box in boxes { draw(r, &out.scanout, frame, box) }
+        for box in boxes { draw(r, &out.scanout, frame, box, &used) }
         ownership(r, image, false, TRANSFER_SOURCE, 0x400, 0x100)
     } else {
-        for box in boxes { draw(r, &r.target, frame, box) }
+        for box in boxes { draw(r, &r.target, frame, box, &used) }
         present_copy(r, out, boxes)
     }
     external_samples(r, frame, false)

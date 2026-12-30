@@ -11,13 +11,40 @@ text and widgets. Jway runs the display server.
 
 With Jihoop 0.26.0 on Linux and a Vulkan 1.1 driver, run the commands below.
 The interactive example also needs a Wayland session. Move the pointer over
-the tiles, use the arrow keys or Space, and press Escape to quit.
+the tiles or use the arrow keys or Space. F11 toggles fullscreen. Escape
+leaves fullscreen or quits from a window.
 
 ```sh
 jihoop build
 out/canvas --offscreen
+out/canvas --snapshot out/tiles.bmp
 out/canvas
 ```
+
+## Save a frame
+
+`out/canvas --snapshot out/tiles.bmp` saves the second frame of the tile
+example without opening a window. The file contains the whole 780 × 540
+picture even though only two tiles changed.
+
+![A warm orange tile in the fifth row of a dark blue grid](examples/tiles.png)
+
+With `import canvas as c`, draw a frame, balance the clips and call
+`c.capture(&w, "frame.bmp")`. The path suffix does not affect the format.
+Canvas writes the physical pixels in top-down BMP order directly from
+the BGRA8 readback, without a second full-frame copy. BMP viewers may
+ignore the alpha byte in this 32-bit format.
+
+The function returns `false` if the frame is unavailable or saving fails.
+It writes a private file in the same directory and replaces the destination
+only after a successful write and close. Encoders can share this behavior
+with `import canvas.snapshot` and `snapshot.publish(path, emit)`. The
+callback borrows a file descriptor and returns `true` for a complete image.
+Leave closing the descriptor to `publish`.
+
+Run `jihoop test snapshots/pixels snapshots/tiles` to check the saved pixels.
+
+## Add Canvas to a project
 
 For a dependency, add this entry to `dependencies()` in `project.jhp` and run
 `jihoop fetch`. [The tile example](examples/regions.jhp) shows a complete loop.
@@ -37,18 +64,56 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
 }
 ```
 
+## Window identity
+
+After `open`, call `c.set_app_id(w, "org.example.Editor")` before the first
+`present`. This lets the compositor group windows and apply placement rules
+as soon as the first buffer appears. Use the name of your desktop entry
+without `.desktop`. The default remains `io.github.jihoop-lang.gui`.
+
+Call `c.set_title(w, "Notes — draft.txt")` to update the title without a
+redraw. Both calls take a `str` and send it immediately. They return false
+for a closed or offscreen window, invalid UTF-8, an embedded NUL or more
+than 4,000 bytes. The title can be empty. The application ID cannot.
+
 ## Drawing and presentation
+
+On Wayland, call `set_fullscreen(w, on)`, `set_maximized(w, on)` or
+`request_minimize(w)` on an open window. A true result means the request
+was sent. The compositor decides whether to grant it. Closed and offscreen
+windows return false.
+
+Read `w.fullscreen` and `w.maximized` after `open` and on `Redraw`. These
+flags reflect the compositor's latest configuration. Both can be true.
+Changes trigger `Redraw` even at the same size. When restoring a window,
+Canvas uses the previous size for each dimension the compositor leaves
+unspecified. Wayland does not report whether a window is minimized.
 
 - Start with a zeroed `Window`. Call `open` or `offscreen`, then `clear`,
   describe the complete scene and `present`. Pair each `clip` or `round_clip`
   with `unclip`. `read_pixels` returns borrowed, tightly packed premultiplied
-  BGRA8. Copy it before the next frame, resize or `close`.
+  BGRA8. Treat it as read-only and copy it before the next frame, resize
+  or `close`. For Wayland SHM, call `read_pixels` after `present` to use the
+  complete submitted frame without another render or a separate readback
+  buffer. Reading mid-frame takes a separate snapshot.
 - Coordinates use logical pixels and half-open rectangles. A scale of 120 is
   100%. Each call to `damage` between clear and present adds a region that
   might have changed. Include the old and new bounds, shadows and any
-  background changes. Omit all calls for a full repaint. A zero-sized box
-  explicitly declares no change. Out-of-range coordinates fail. Clipping,
+  background changes. Canvas keeps up to 16 disjoint rectangles. It can
+  split crossing strips to skip their empty corners and combine nearby
+  updates when the list fills. The reported area includes any extra pixels
+  covered by these merges. Omit all calls for a full repaint. A zero-sized
+  box explicitly declares no change. Out-of-range coordinates fail. Clipping,
   outward rounding and conservative merging happen in device pixels.
+- If the preferred Wayland scale would make either buffer edge exceed 8,192
+  pixels, Canvas keeps the logical window size and reduces `Window.scale`
+  until the buffer fits. It uses whole multiples of 100% without a viewport
+  and restores the preferred scale as soon as it fits. An explicit
+  `resize_offscreen` beyond the limit fails and leaves the size unchanged.
+- A clip may extend beyond the window, for example around a long scrolling
+  view. Origins can range from −1,048,576 to 1,048,576 and each extent can
+  reach 1,048,576 **logical** pixels at any scale. `round_clip` keeps the
+  corners of the original rectangle as the view scrolls.
 - Each output remembers what it missed while another slot was in use. New
   slots and resizes repaint in full. After a failed submission the next
   frame starts fresh. The compositor receives only the visible change.
@@ -61,31 +126,76 @@ fn frame(w: *c.Window, old: c.Rect, current: c.Rect) -> bool {
   rectangles used in that frame. With `var region = c.visible_damage(w)`,
   use `for box in c.rectangles(&region)` to visit the populated entries.
   The slice borrows the region. Keep the region alive while iterating.
+- Pass both endpoints to `line`, even when a path continues off screen.
+  Canvas trims long segments before rendering and skips those that miss
+  the rectangular clip expanded by the stroke radius and antialiasing margin.
+- Use the original destination rectangle when panning a large gradient or
+  zoomed image. Canvas keeps its sampling coordinates when clipping the
+  destination to the viewport.
 - Use `upload_bgra` for allocation or resize. Before drawing a reused texture,
   call `upload_bgra_region` with a full tightly packed image and a rectangle
   in **source pixels**. Only that rectangle is uploaded. Never update a
   texture referenced by the current frame. Release images with `free_image`.
   Cropping a texture and declaring destination damage are separate operations.
+- Start a transparent frame with `clear_alpha(w, 0, 0.0)`. For a translucent
+  background, pass ordinary RGB and an opacity between 0 and 1. For example,
+  `clear_alpha(w, 0x800000, 0.5)` produces premultiplied BGRA8 bytes
+  `00 00 40 80`. Invalid opacity leaves the current frame alone.
+  `clear(w, rgb)` is equivalent to `clear_alpha(w, rgb, 1.0)`.
+- Wayland uses ARGB8888 for translucent frames and XRGB8888 for opaque
+  frames. A format change triggers a full repaint. A translucent window
+  can use linear AR24 DMA-BUFs when supported and SHM otherwise.
+  When importing an offscreen export, set the plane's `alpha` flag to
+  true to sample its alpha channel. `render/alpha` exercises readback
+  and compositing with a second canvas.
 - Presentation prefers compatible linear DMA-BUFs and falls back to SHM.
   Set `JIHOOP_GUI_SHM=1` to request SHM. A compositor using `export_dmabuf`
   and `present_dmabuf` must wait for release before reusing either slot.
   Close exported descriptors and keep sampled buffers alive through drawing.
 
+## Clipboard
+
+On Wayland, call `copy_text(w, data, bytes)` in response to a key or button
+event. Canvas copies up to `CLIPBOARD_LIMIT` bytes (256 KiB) of UTF-8 before
+returning. A paste that the compositor already requested keeps that selection,
+even if you copy again before the application processes the request.
+
+If `request_paste(w)` returns true, keep polling for `Clipboard(data, bytes)`.
+Only one paste can be pending per window. Use the byte count and copy the
+result before starting another paste if you need to keep it.
+
 ## Input
 
 `poll_with_fds` multiplexes caller-owned descriptors with input. For typed text,
 enable `enable_keyboard` (libxkbcommon) and optionally `enable_text_input`.
-Handle `Preedit` and `Commit` separately. Use `enable_raw_keyboard` to forward
-physical presses and releases, or `enable_dual_keyboard` for `Scan` followed
-by a translated `Stroke` when one exists. Repeats only produce `Stroke`.
+Handle `Preedit` and `Commit` separately.
+
+When a Compose table is available, Canvas uses the locale from `LC_ALL`,
+`LC_CTYPE` or `LANG`, in that order. On a US International keyboard, press
+the apostrophe key and then `e` to get a single `Stroke` for **é**.
+Results containing several Unicode code points arrive together in a
+`Commit`. Escape or Backspace cancels an unfinished sequence. Clicking or
+losing keyboard focus also cancels it.
+
+Use `enable_raw_keyboard` to forward physical presses and releases. With
+`enable_dual_keyboard`, each physical `Scan` can be followed by translated
+`Stroke` events, one per resulting code point. This keeps Compose output
+separate from input method commits. Repeats only produce `Stroke`.
 Do not forward both events as input to the same application.
+
+Call `modifiers(w)` while handling an input event to get its `SHIFT`, `CTRL`,
+`ALT` and `SUPER` flags. For example, a Shift+click keeps its `SHIFT` flag
+even when the key is released while Canvas waits for a presentation buffer.
+Losing keyboard focus clears the flags and stops key repeat. On focus entry,
+Canvas uses held Shift keys for Shift+Tab in the default `Key`/`Scan` mode
+without replaying presses for keys already held.
 
 ## Checks
 
 ```sh
 jihoop test --list
-jihoop test damage wayland/dual wayland/damage
-jihoop test render/regions render/upload
+jihoop test damage wayland/dual wayland/damage wayland/scale_limit wayland/integer_scale
+jihoop test render/regions render/scaled_clips render/scale_limit render/upload
 ```
 
 The last command needs Vulkan. Optional `abi/layout` needs a C compiler and
