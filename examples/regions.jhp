@@ -84,7 +84,7 @@ fn run(w: *c.Window, demo: bool, snapshot: *u8) -> i64 {
 
 fn main(argc: i64, argv: **u8) -> i64 {
     if argc == 2 && equal(argv[1], "--version") {
-        println("canvas 0.1.0")
+        println("canvas 0.2.0")
         return 0
     }
     let snapshot = argc == 3 && equal(argv[1], "--snapshot")
