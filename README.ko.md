@@ -41,6 +41,19 @@ jihoop check --offline --cubical-goals out/pixels.jgoals tests/pixels.jihoop
 jproof out/pixels.jcube out/pixels.jgoals
 ```
 
+### CPU 변환 시간 재기
+
+`jihoop run --offline -O3 testing/scalar.jhp`로 정수 나눗셈을,
+`jihoop run --offline -O3 testing/channels.jhp`로
+[검증한 채널 함수](pixels.jihoop)를 측정합니다. 첫 파일은 Jihoop 0.29.0에서도
+실행할 수 있습니다. 한 번 측정할 때 정렬되지 않은 주소에서 1920 × 1080
+프레임 10개를 변환합니다. 시간을 잰 뒤 출력의 모든 바이트를 대조합니다.
+
+공유 x86-64 리눅스 환경에서 11회 측정한 중앙값은 Jihoop 0.29.0의 정수
+나눗셈이 112.6 ms였습니다. Jihoop 0.30.0에서는 정수 나눗셈이 128.6 ms,
+검증한 곱셈식이 104.3 ms였습니다. CPU 연산만 측정한 결과이며 GPU 전송과
+화면 표시에 걸리는 시간은 별도입니다.
+
 ## 프레임 저장
 
 `out/canvas --snapshot out/tiles.bmp`를 실행하면 창을 열지 않고 타일 예제의

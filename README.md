@@ -42,6 +42,19 @@ jihoop check --offline --cubical-goals out/pixels.jgoals tests/pixels.jihoop
 jproof out/pixels.jcube out/pixels.jgoals
 ```
 
+### Time the CPU conversion
+
+Run `jihoop run --offline -O3 testing/scalar.jhp` for the integer division
+reference and `jihoop run --offline -O3 testing/channels.jhp` for the
+[checked channel function](pixels.jihoop). The first file also works with
+Jihoop 0.29.0. Each trial converts ten 1920 × 1080 frames from an unaligned
+address. The harness checks every output byte outside the timed section.
+
+On one shared x86-64 Linux host, the median of 11 trials was 112.6 ms for
+division with Jihoop 0.29.0. With Jihoop 0.30.0 it was 128.6 ms for division
+and 104.3 ms for the checked multiplication. These figures cover only the
+CPU loop. GPU transfers and presentation take additional time.
+
 ## Save a frame
 
 `out/canvas --snapshot out/tiles.bmp` saves the second frame of the tile
