@@ -342,3 +342,38 @@ pub fn move_pixels(s: *Surface, x: i64, y: i64, source: Rect) -> bool {
     }
     true
 }
+
+pub const POINTER_WIDTH = 16
+pub const POINTER_HEIGHT = 22
+pub const POINTER_AREA = POINTER_WIDTH * POINTER_HEIGHT
+
+// Produce a small screen tile with the pointer over the current frame.
+// The hotspot is its top-left pixel. Padding at the right and bottom of a
+// cropped tile is transparent. Reject storage shared with the frame so
+// that moving the pointer never leaves a mark on the backing image.
+pub fn pointer(s: *Surface, x: i64, y: i64, pixels: [var]u32) -> bool {
+    if !valid(s) || pixels.len < POINTER_AREA || x < 0 || y < 0 || x >= s.width || y >= s.height { return false }
+    let source = s.pixels
+    let src = s.pixels.data as i64
+    let dst = pixels.data as i64
+    if (dst >= src && (dst - src) / 4 < s.pixels.len) ||
+        (src > dst && (src - dst) / 4 < POINTER_AREA) { return false }
+    let arrow = [
+        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#",
+        "#.......#", "#........#", "#.........#", "#..........#", "#...........#",
+        "#.............#", "#.......#######", "#...##..#", "#..# #...#",
+        "#.#   #..#", "##    #...#", "       #..#", "       #.#", "        #"]
+    for line, shape in arrow {
+        for col in 0..POINTER_WIDTH {
+            let index = line * POINTER_WIDTH + col
+            if index < 0 || index >= pixels.len { return false }
+            if x + col >= s.width || y + line >= s.height { pixels[index] = 0u32; continue }
+            let from = (y + line) * s.stride + x + col
+            if from < 0 || from >= source.len { return false }
+            let mark = if col < shape.len { shape[col] } else { ' ' }
+            pixels[index] = if mark == '#' { 0xff08151eu32 }
+                else if mark == '.' { 0xffffffffu32 } else { source[from] }
+        }
+    }
+    true
+}

@@ -100,3 +100,26 @@ pub fn test_damage() {
     changed = c.visible_damage(&s)
     expect_equal(region.area(&changed), 800)
 }
+
+// Cursor overlays never touch the backing store, including at both edges
+// of a padded surface whose last scanline has no trailing padding.
+pub fn test_pointer() {
+    var storage = zeroed([599]u32)
+    var tile = zeroed([c.POINTER_AREA]u32)
+    var s = zeroed(c.Surface)
+    expect(c.init(&s, storage[..], 23, 25, 24))
+    expect(c.clear(&s, 0x123456))
+    let before = storage
+    expect(!c.pointer(&s, 3, -1, tile[..]))
+    expect(!c.pointer(&s, 23, 0, tile[..]))
+    expect(!c.pointer(&s, 0, 0, tile[..c.POINTER_AREA - 1]))
+    expect(!c.pointer(&s, 0, 0, storage[10..]))
+    expect(c.pointer(&s, 2, 3, tile[..]))
+    expect_equal(tile[0], 0xff08151eu32)
+    expect_equal(tile[c.POINTER_WIDTH * 2 + 1], 0xffffffffu32)
+    expect_equal(tile[c.POINTER_WIDTH * 2 + 3], 0xff123456u32)
+    expect(c.pointer(&s, 22, 24, tile[..]))
+    expect_equal(tile[0], 0xff08151eu32)
+    for pixel in tile[1..] { expect_equal(pixel, 0u32) }
+    expect(storage == before)
+}

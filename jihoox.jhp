@@ -5,11 +5,12 @@ pub import jihoox.graphics { Event, KEY, POINTER, CTRL, SHIFT, BUTTON_LEFT, BUTT
     BACKSPACE, TAB, ENTER, ESCAPE, LEFT, RIGHT, UP, DOWN, HOME, END, DELETE, PAGE_UP, PAGE_DOWN }
 pub import jihoox.window { RESIZE, CLOSE, FOCUS }
 import jihoox.window as win
+import jihoox.graphics as gfx
 import std.arena as mem
 
 pub struct Window {
     surface: Surface
-    private owner: *mem.Arena, handle: *win.Window, first: bool
+    private owner: *mem.Arena, handle: *win.Window, first: bool, cursor: Rect
 }
 
 // Keep the transport packet on the heap. A client owns a single dense
@@ -39,6 +40,30 @@ pub fn title(w: *Window, name: str) -> bool {
     w != null && w.handle != null && win.title(w.handle, name) == 0
 }
 
+// The compositor draws its own pointer. Only the foreground display
+// needs our tile, painted over the submitted pixels without mutating them.
+fn show_cursor(w: *Window) -> i64 {
+    let r = w.cursor
+    if r.width == 0 { return 0 }
+    var tile = zeroed([POINTER_AREA]u32)
+    if !pointer(&w.surface, r.x, r.y, tile[..]) { return -22 }
+    gfx.blit(tile[..], POINTER_WIDTH, r.x, r.y, r.width, r.height)
+}
+
+fn move_cursor(w: *Window, x: i64, y: i64) -> i64 {
+    let s = &w.surface
+    let old = w.cursor
+    if !valid(s) || x < 0 || y < 0 || x >= s.width || y >= s.height { return -22 }
+    if old.width > 0 && x == old.x && y == old.y { return 0 }
+    w.cursor = intersect(rect(x, y, POINTER_WIDTH, POINTER_HEIGHT), rect(0, 0, s.width, s.height))
+    if w.first { return 0 }
+    if old.width > 0 {
+        let status = gfx.damage(s.pixels, s.stride, old.x, old.y, old.width, old.height)
+        if status != 0 { return status }
+    }
+    show_cursor(w)
+}
+
 // The first frame, a resize and a failed update all need a complete
 // repaint. No changes are submitted for an explicitly empty region.
 pub fn present(w: *Window) -> bool {
@@ -46,16 +71,19 @@ pub fn present(w: *Window) -> bool {
     let s = &w.surface
     if s.stride != s.width || s.width != w.handle.width || s.height != w.handle.height { return false }
     if w.first {
-        w.first = win.present(w.handle, s.pixels) != 0
+        w.first = win.present(w.handle, s.pixels) != 0 || show_cursor(w) != 0
         return !w.first
     }
     var dirty = visible_damage(s)
+    var cursor = false
     for r in rectangles(&dirty) {
+        if intersect(r, w.cursor).width > 0 { cursor = true }
         if win.damage(w.handle, s.pixels, s.stride, r.x, r.y, r.width, r.height) != 0 {
             w.first = true
             return false
         }
     }
+    if cursor && show_cursor(w) != 0 { w.first = true; return false }
     true
 }
 
@@ -64,7 +92,12 @@ pub fn present(w: *Window) -> bool {
 pub fn next(w: *Window, e: *Event, timeout_ms: i64) -> i64 {
     if w == null || w.handle == null || e == null { return -22 }
     let result = win.next(w.handle, e, timeout_ms)
+    if result == 1 && e.kind == POINTER && win.direct(w.handle) {
+        let status = move_cursor(w, e.x, e.y)
+        if status != 0 { w.first = true; return status }
+    }
     if result == 1 && e.kind == RESIZE {
+        w.cursor = zeroed(Rect)
         w.first = true
         if w.surface.width != w.handle.width || w.surface.height != w.handle.height {
             release(&w.surface)
