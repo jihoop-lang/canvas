@@ -1,0 +1,75 @@
+// A native Jihoox window, on the foreground console or inside JWC.
+// The CPU renderer and its tests remain usable without the SDK.
+pub import "cpu.jhp" *
+pub import jihoox.graphics { Event, KEY, POINTER, CTRL, SHIFT, BUTTON_LEFT, BUTTON_RIGHT, BUTTON_MIDDLE,
+    BACKSPACE, TAB, ENTER, ESCAPE, LEFT, RIGHT, UP, DOWN, HOME, END, DELETE, PAGE_UP, PAGE_DOWN }
+pub import jihoox.window { RESIZE, CLOSE, FOCUS }
+import jihoox.window as win
+import std.arena as mem
+
+pub struct Window {
+    surface: Surface
+    private owner: *mem.Arena, handle: *win.Window, first: bool
+}
+
+// Keep the transport packet on the heap. A client owns a single dense
+// frame. No user pixels are retained by the transport after present.
+pub fn open(w: *Window, name: str) -> bool {
+    if w == null || w.handle != null || w.surface.width != 0 { return false }
+    w.owner = mem.arena()
+    w.handle = mem.alloc_one(win.Window, w.owner)
+    let result = win.open(w.handle, name)
+    if result != 0 || !offscreen(&w.surface, w.handle.width, w.handle.height) {
+        close(w)
+        return false
+    }
+    w.first = true
+    true
+}
+
+pub fn close(w: *Window) {
+    if w == null || w.handle == null { return }
+    win.close(w.handle)
+    release(&w.surface)
+    mem.release(w.owner)
+    *w = zeroed(Window)
+}
+
+pub fn title(w: *Window, name: str) -> bool {
+    w != null && w.handle != null && win.title(w.handle, name) == 0
+}
+
+// The first frame, a resize and a failed update all need a complete
+// repaint. No changes are submitted for an explicitly empty region.
+pub fn present(w: *Window) -> bool {
+    if w == null || w.handle == null || !balanced(&w.surface) { return false }
+    let s = &w.surface
+    if s.stride != s.width || s.width != w.handle.width || s.height != w.handle.height { return false }
+    if w.first {
+        w.first = win.present(w.handle, s.pixels) != 0
+        return !w.first
+    }
+    var dirty = visible_damage(s)
+    for r in rectangles(&dirty) {
+        if win.damage(w.handle, s.pixels, s.stride, r.x, r.y, r.width, r.height) != 0 {
+            w.first = true
+            return false
+        }
+    }
+    true
+}
+
+// Return 1 for an event, 0 on timeout or a negative error. A resize
+// invalidates the former pixel slice. CLOSE is a request, not a teardown.
+pub fn next(w: *Window, e: *Event, timeout_ms: i64) -> i64 {
+    if w == null || w.handle == null || e == null { return -22 }
+    let result = win.next(w.handle, e, timeout_ms)
+    if result == 1 && e.kind == RESIZE {
+        w.first = true
+        if w.surface.width != w.handle.width || w.surface.height != w.handle.height {
+            release(&w.surface)
+            if !offscreen(&w.surface, w.handle.width, w.handle.height) { return -12 }
+        }
+    }
+    result
+}

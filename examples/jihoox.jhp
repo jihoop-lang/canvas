@@ -1,0 +1,52 @@
+// A draggable compass. Move with the pointer or arrow keys. Escape exits.
+import "../jihoox.jhp" as c
+
+fn clamp(n: i64, extent: i64) -> i64 {
+    if extent < 80 { return extent / 2 }
+    if n < 40 { return 40 }
+    if n > extent - 40 { return extent - 40 }
+    n
+}
+
+fn frame(w: *c.Window, old: c.Rect, x: i64, y: i64) -> bool {
+    let s = &w.surface
+    let next = c.rect(x - 40, y - 40, 80, 80)
+    if !c.clear(s, 0x101e2a) { return false }
+    for row in 0..s.height / 32 {
+        for col in 0..s.width / 32 {
+            if !c.fill(s, c.rect(col * 32 + 15, row * 32 + 15, 2, 2), 0x345059) { return false }
+        }
+    }
+    c.rounded(s, next, 40, 0x283e4a) &&
+        c.stroke(s, c.rect(x - 35, y - 35, 70, 70), 35, 1, 0x91b3bc) &&
+        c.line(s, x, y, x + 17, y - 17, 5, 0xffac78) &&
+        c.line(s, x, y, x - 17, y + 17, 5, 0x91d4cd) &&
+        c.rounded(s, c.rect(x - 4, y - 4, 9, 9), 4, 0xffffff) &&
+        c.damage(s, old) && c.damage(s, next) && c.present(w)
+}
+
+fn main() -> i64 {
+    var w = zeroed(c.Window)
+    if !c.open(&w, "Compass") { return 1 }
+    defer c.close(&w)
+    var x = w.surface.width / 2
+    var y = w.surface.height / 2
+    var old = zeroed(c.Rect)
+    while true {
+        x = clamp(x, w.surface.width)
+        y = clamp(y, w.surface.height)
+        if !frame(&w, old, x, y) { return 2 }
+        old = c.rect(x - 40, y - 40, 80, 80)
+        var e = zeroed(c.Event)
+        if c.next(&w, &e, -1) < 0 { return 3 }
+        if e.kind == c.CLOSE || (e.kind == c.KEY && e.key == c.ESCAPE) { return 0 }
+        if e.kind == c.POINTER { x = e.x; y = e.y }
+        if e.kind == c.KEY {
+            if e.key == c.LEFT { x -= 12 }
+            if e.key == c.RIGHT { x += 12 }
+            if e.key == c.UP { y -= 12 }
+            if e.key == c.DOWN { y += 12 }
+        }
+    }
+    0
+}
