@@ -73,8 +73,8 @@ jihoop -C ../jihoox build sdk --offline
 JIHOOP_LIB="$PWD/../jihoox/out/sdk/lib" jihoop build compass --offline -O3
 ```
 
-게스트 이미지에 `out/compass`를 `/bin/compass`로 넣고 Jihoox 프롬프트에서
-`:run /bin/compass`를 실행하세요. 마우스나 방향키로 나침반을 옮기고
+게스트 이미지에 `out/compass`를 `/bin/compass`로 넣고 `jihoox>` 프롬프트에서
+`jihoox.run("/bin/compass")`를 입력하세요. 마우스나 방향키로 나침반을 옮기고
 Esc로 닫습니다. [같은 프로그램](examples/jihoox.jhp)을 JWC 창에서도
 실행할 수 있습니다. Vulkan 로더, Wayland 소켓, 글꼴은 필요 없습니다.
 

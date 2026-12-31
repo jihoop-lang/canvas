@@ -71,10 +71,10 @@ jihoop -C ../jihoox build sdk --offline
 JIHOOP_LIB="$PWD/../jihoox/out/sdk/lib" jihoop build compass --offline -O3
 ```
 
-Include `out/compass` as `/bin/compass` in the guest image. At the Jihoox
-prompt run `:run /bin/compass`. Move the compass with the mouse or arrow
-keys. Escape exits. [The same entry](examples/jihoox.jhp) also runs in a
-JWC window. It needs no Vulkan loader, Wayland socket or fonts.
+Include `out/compass` as `/bin/compass` in the guest image. Enter
+`jihoox.run("/bin/compass")` at `jihoox>`. Move the compass with the mouse
+or arrow keys. Escape exits. [The same entry](examples/jihoox.jhp) also runs
+in a JWC window. It needs no Vulkan loader, Wayland socket or fonts.
 
 1. Zero a `Window`, call `open(&w, name)` and defer `close(&w)`.
    Draw on `&w.surface` and call `present(&w)`. Canvas draws a pointer on
