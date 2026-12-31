@@ -1,0 +1,102 @@
+import "../cpu.jhp" as c
+import "../src/region.jhp" as region
+import std.testing { expect, expect_equal }
+
+// Padding and a missing final padding word must be safe under clipping.
+pub fn test_stride() {
+    var words = zeroed([11]u32)
+    var s = zeroed(c.Surface)
+    expect(!c.init(&s, words[..10], 3, 3, 4))
+    expect(!c.init(&s, words[..], 4, 2, 3))
+    expect(c.init(&s, words[..], 3, 3, 4))
+    expect(c.clear(&s, 0x102030))
+    expect(c.clip(&s, c.rect(-1, 1, 3, 8)))
+    expect(c.fill(&s, c.rect(1, -50, 12, 60), 0xabcdef))
+    expect(!c.clear(&s, 0))
+    expect(c.unclip(&s) && !c.unclip(&s))
+    for i in 0..words.len {
+        if i == 3 || i == 7 { expect_equal(words[i], 0u32) }
+        else if i == 5 || i == 9 { expect_equal(words[i], 0xffabcdefu32) }
+        else { expect_equal(words[i], 0xff102030u32) }
+    }
+    c.release(&s)
+    expect(!c.valid(&s))
+}
+
+// Clip lines and retain the original gradient and rounded corner origin.
+pub fn test_edges() {
+    var s = zeroed(c.Surface)
+    expect(!c.offscreen(&s, 8193, 2))
+    expect(c.offscreen(&s, 10, 10))
+    defer c.release(&s)
+    let box = c.rect(0, 0, 10, 10)
+    expect(c.clear_alpha(&s, 0, 0))
+    expect(c.round_clip(&s, box, 4))
+    expect(!c.round_clip(&s, box, 1))
+    expect(c.clip(&s, c.rect(-1, -1, 20, 20)))
+    expect(c.gradient(&s, box, 0, 0xff0000, 0x0000ff))
+    expect(c.unclip(&s) && c.unclip(&s))
+    let pixels = s.pixels
+    if pixels.len != 100 { return expect(false) }
+    expect_equal(pixels[0], 0u32)
+    expect_equal(pixels[4], 0xffff0000u32)
+    expect_equal(pixels[94], 0xff0000ffu32)
+    expect(pixels[2] != 0u32 && pixels[2] != 0xffff0000u32)
+    expect(c.stroke(&s, box, 0, 1, 0x112233))
+    expect(c.line(&s, -1048576, 5, 1048576, 5, 1, 0xabcdef))
+    expect_equal(pixels[4], 0xff112233u32)
+    expect_equal(pixels[55], 0xffabcdefu32)
+    expect(pixels[45] != 0xffabcdefu32 && pixels[45] != 0xff112233u32)
+    expect(!c.line(&s, -1048577, 0, 1, 1, 2, 0))
+}
+
+// Clipping shifts the source origin. Opaque tiles ignore the high byte.
+pub fn test_layers() {
+    var data = zeroed([4]u32)
+    var s = zeroed(c.Surface)
+    expect(c.init(&s, data[..], 2, 2, 2))
+    expect(c.clear(&s, 0x0000ff))
+    let tile = [0u32, 0x80008000u32, 0u32, 0x00808080u32]
+    let full = c.rect(0, 0, 2, 2)
+    expect(c.composite(&s, -1, 0, tile, 2, full))
+    expect_equal(data[0], 0xff00807fu32)
+    expect_equal(data[2], 0xff0000ffu32)
+    expect(c.blit(&s, 1, 1, tile, 2, c.rect(1, 1, 1, 1)))
+    expect_equal(data[3], 0xff808080u32)
+    expect(!c.blit(&s, 0, 0, tile[..3], 2, full))
+    expect(!c.composite(&s, 0, 0, tile, 2, c.rect(-1, 1, 1, 1)))
+    expect(c.mask(&s, 0, 0, tile, 2, full, 0xff0000))
+    expect_equal(data[1], 0xff80007fu32)
+    expect(c.overlay(&s, full, 0, 0, 255))
+    for value in data { expect_equal(value, 0xff000000u32) }
+}
+
+// A horizontal or vertical overlapping move must preserve unread pixels.
+pub fn test_scroll() {
+    var words = [1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32]
+    var s = zeroed(c.Surface)
+    expect(c.init(&s, words[..], 4, 2, 4))
+    expect(c.move_pixels(&s, 1, 0, c.rect(0, 0, 3, 2)))
+    expect(words == [1u32, 1u32, 2u32, 3u32, 5u32, 5u32, 6u32, 7u32])
+    expect(c.move_pixels(&s, -1, 1, c.rect(0, 0, 4, 1)))
+    expect(words == [1u32, 1u32, 2u32, 3u32, 1u32, 2u32, 3u32, 7u32])
+}
+
+// Omitted, explicitly empty and disjoint damage have distinct meanings.
+pub fn test_damage() {
+    var s = zeroed(c.Surface)
+    expect(c.offscreen(&s, 40, 20))
+    defer c.release(&s)
+    var changed = c.visible_damage(&s)
+    expect_equal(region.area(&changed), 800)
+    expect(c.damage(&s, c.rect(2, 0, 0, 1)))
+    expect_equal(c.visible_damage(&s).count, 0)
+    expect(c.damage(&s, c.rect(-1, 0, 3, 3)))
+    expect(c.damage(&s, c.rect(33, 9, 12, 2)))
+    changed = c.visible_damage(&s)
+    expect_equal(region.area(&changed), 20)
+    expect_equal(changed.count, 2)
+    expect(c.clear(&s, 0))
+    changed = c.visible_damage(&s)
+    expect_equal(region.area(&changed), 800)
+}
