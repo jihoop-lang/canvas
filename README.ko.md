@@ -43,6 +43,39 @@ out/canvas
 
 `jihoop test snapshots/pixels snapshots/tiles`로 저장된 픽셀을 확인할 수 있습니다.
 
+## 두 스냅샷 비교하기
+
+Jihoop 0.30.0에서는 [changes](examples/changes.jihoop)로 저장한 두 프레임을
+비교할 수 있습니다. Vulkan이나 디스플레이가 필요 없습니다.
+
+```sh
+jihoop build changes --offline -O3
+out/changes before.bmp after.bmp
+jihoop test --offline -O3 checked
+```
+
+출력하는 다섯 수는 순서대로 바뀐 픽셀 수와, 변경 영역의 왼쪽 및 위쪽
+좌표와 너비, 높이입니다. 모두 물리 픽셀 단위입니다. 예를 들어
+`2 1 0 2 2`이면 (1, 0)에서 시작하는 2 × 2 영역 안에서 두 픽셀이
+바뀌었습니다. 알파 값만 바뀐 픽셀도 셉니다. 일치하면 `0 0 0 0 0`을
+출력합니다. 비교 성공 시 종료 코드는 0, 잘못된 인자에는 1, 읽을 수 없거나
+호환되지 않는 파일에는 2입니다. 두 파일은 같은 크기의 Canvas 상단 우선
+BGRA8 이미지여야 하며 파일 읽기 제한인 각각 16 MiB 이내여야 합니다.
+
+[라이브러리](changes.jihoop)는 헤더를 검사하고 두 이미지의 픽셀 영역을
+빌려서 비교합니다. `changes` 함수에는 `State` 효과만 필요합니다.
+`coversPixel`은 각 축의 경계를 갱신할 때 기존 구간을 유지하면서 새 픽셀도
+포함한다는 것을 증명합니다. 명령을 빌드한 뒤 증명을 독립적으로 확인하세요.
+
+```sh
+jihoop check --offline --cubical-proof out/changes.jcube changes.jihoop
+jihoop check --offline --cubical-goals out/changes.jgoals changes.jihoop
+jproof out/changes.jcube out/changes.jgoals
+```
+
+Vulkan을 쓸 수 있다면 `jihoop test --offline snapshots/changes`로 200%
+배율에서 그린 두 프레임의 차이가 보고된 변경 영역과 일치하는지 확인하세요.
+
 ## 프로젝트에 Canvas 추가하기
 
 라이브러리로 쓸 때는 `project.jhp`의 `dependencies()`에 아래 항목을 넣고

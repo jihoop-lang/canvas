@@ -1,0 +1,97 @@
+// Difference between two top-down BGRA8 snapshots in physical pixels.
+// The box is half-open. Identical snapshots have an empty box at (0, 0).
+pub data Change | change (count : u64) (x : u64) (y : u64) (w : u64) (h : u64)
+
+pub def changedPixels(c : Change) : u64 = match c { change(n, _, _, _, _) => n }
+pub def left(c : Change) : u64 = match c { change(_, x, _, _, _) => x }
+pub def top(c : Change) : u64 = match c { change(_, _, y, _, _) => y }
+pub def width(c : Change) : u64 = match c { change(_, _, _, w, _) => w }
+pub def height(c : Change) : u64 = match c { change(_, _, _, _, h) => h }
+
+data Shape | shape (w : u64) (h : u64)
+
+def columns(s : Shape) : u64 = match s { shape(w, _) => w }
+def rows(s : Shape) : u64 = match s { shape(_, h) => h }
+
+// Accept the exact layout emitted by snapshot.jhp. A BMP height is signed.
+// Check both dimensions before multiplying the pixel count by four.
+def dimensions(input : &mut Bytes) : Shape ! State {
+    let size = byteCount(input)
+    if size < 58 {
+        shape(0u64, 0u64)
+    } else {
+        let signature = getU16LE(input, 0)
+        let fileSize = getU32LE(input, 2)
+        let reserved = getU32LE(input, 6)
+        let offset = getU32LE(input, 10)
+        let header = getU32LE(input, 14)
+        let rawWidth = getU32LE(input, 18)
+        let rawHeight = getU32LE(input, 22)
+        let planes = getU16LE(input, 26)
+        let depth = getU16LE(input, 28)
+        let compression = getU32LE(input, 30)
+        let imageSize = getU32LE(input, 34)
+        let resolution = getU64LE(input, 38)
+        let palette = getU64LE(input, 46)
+        let w = valueOr(rawWidth, 0u32) as u64
+        let h = (0u32 - valueOr(rawHeight, 0u32)) as u64
+        let magic = valueOr(signature, 0u16) == 0x4d42u16 && valueOr(reserved, 1u32) == 0
+        let layout = valueOr(offset, 0u32) == 54 && valueOr(header, 0u32) == 40
+        let bgra = valueOr(planes, 0u16) == 1 && valueOr(depth, 0u16) == 32 && valueOr(compression, 1u32) == 0
+        let plain = valueOr(resolution, 1u64) == 0 && valueOr(palette, 1u64) == 0
+        let length = (valueOr(fileSize, 0u32) as u64) == size && (valueOr(imageSize, 0u32) as u64) == size - 54
+        if magic && layout && bgra && plain && length && w > 0 && h > 0 && w <= 8192 && h <= 8192 {
+            if w * h * 4 == size - 54 { shape(w, h) } else { shape(0u64, 0u64) }
+        } else { shape(0u64, 0u64) }
+    }
+}
+
+def lower(lo p : u64) : u64 = if lo < p then lo else p
+def upper(hi p : u64) : u64 = if hi > p then hi else p + 1
+
+// Each update preserves the prior interval and includes the new coordinate.
+pub def coversPixel(lo hi p : u64) :
+    (p >= 8192 || (lower(lo, p) <= p && lower(lo, p) <= lo && upper(hi, p) > p && upper(hi, p) >= hi)) ≡ true by bv_decide
+
+def comparePixels(a : &mut Bytes, b : &mut Bytes, w h : u64) : Change ! State {
+    var x0 : u64 = w
+    var y0 : u64 = h
+    var x1 : u64 = 0
+    var y1 : u64 = 0
+    var count : u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let offset = (y * w + x) * 4
+            let old = getU32LE(a, offset)
+            let next = getU32LE(b, offset)
+            if valueOr(old, 0u32) != valueOr(next, 0u32) {
+                x0 = lower(x0, x)
+                y0 = lower(y0, y)
+                x1 = upper(x1, x)
+                y1 = upper(y1, y)
+                count += 1
+            }
+        }
+    }
+    if count == 0 { change(0u64, 0u64, 0u64, 0u64, 0u64) }
+    else { change(count, x0, y0, x1 - x0, y1 - y0) }
+}
+
+// The two borrowed pixel windows have identical dimensions and no header bytes.
+pub def changes(before : &mut Bytes, after : &mut Bytes) : Option(Change) ! State {
+    let first = dimensions(&mut before)
+    let second = dimensions(&mut after)
+    let w = columns(first)
+    let h = rows(first)
+    if w == 0 || w != columns(second) || h != rows(second) {
+        none(Change)
+    } else {
+        let size = byteCount(before)
+        with a = window(before, 54, size) {
+            with b = window(after, 54, size) {
+                let result = comparePixels(&mut a, &mut b, w, h)
+                some(Change, result)
+            } else { none(Change) }
+        } else { none(Change) }
+    }
+}

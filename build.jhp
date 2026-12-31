@@ -1,4 +1,9 @@
-import std.build { Context, project }
+import std.build { Context, project, program }
 
 // Build the interactive damage example.
 pub fn build(ctx: *Context) { project(ctx) }
+
+// Compare saved BGRA8 snapshots without loading a renderer.
+pub fn changes(ctx: *Context) {
+    program(ctx, "examples/changes.jihoop", "out/changes");
+}

@@ -44,6 +44,40 @@ Leave closing the descriptor to `publish`.
 
 Run `jihoop test snapshots/pixels snapshots/tiles` to check the saved pixels.
 
+## Compare two snapshots
+
+With Jihoop 0.30.0, [changes](examples/changes.jihoop) compares two
+saved Canvas frames without loading Vulkan or opening a display.
+
+```sh
+jihoop build changes --offline -O3
+out/changes before.bmp after.bmp
+jihoop test --offline -O3 checked
+```
+
+The five numbers are the changed pixel count, left, top, width and height
+in physical pixels. For example, `2 1 0 2 2` means two pixels changed
+inside a 2 × 2 box at (1, 0). Alpha changes count. Matching frames print
+`0 0 0 0 0`. A successful comparison exits with status 0, bad arguments
+with 1 and an unreadable or incompatible pair with 2. Files must use
+Canvas's top-down BGRA8 layout, have equal dimensions and fit the checked
+file reader's 16 MiB limit per file.
+
+The [library](changes.jihoop) checks the headers before borrowing two
+pixel windows. `changes` needs only the `State` effect. The `coversPixel`
+proof checks that updating either axis includes the new pixel and
+preserves the prior interval. Replay the proof independently after
+building the command.
+
+```sh
+jihoop check --offline --cubical-proof out/changes.jcube changes.jihoop
+jihoop check --offline --cubical-goals out/changes.jgoals changes.jihoop
+jproof out/changes.jcube out/changes.jgoals
+```
+
+With Vulkan available, run `jihoop test --offline snapshots/changes` to
+compare two frames rendered at 200% scale against the reported damage.
+
 ## Add Canvas to a project
 
 For a dependency, add this entry to `dependencies()` in `project.jhp` and run

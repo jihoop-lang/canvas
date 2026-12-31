@@ -1,0 +1,87 @@
+import std.build { Context, program }
+import std.task { write, replace_file }
+import std.testing { expect_command, exact, expect_image }
+
+const INVALID: str = "Expected two same-size Canvas snapshots.\n"
+
+// Three columns and two rows, all transparent black. Explicit header bytes
+// keep this independent of both the encoder and the checked reader.
+fn frame() -> [78]u8 {
+    var data = zeroed([78]u8)
+    data[0] = 'B'
+    data[1] = 'M'
+    data[2] = 78
+    data[10] = 54
+    data[14] = 40
+    data[18] = 3
+    data[22] = 254
+    data[23] = 255
+    data[24] = 255
+    data[25] = 255
+    data[26] = 1
+    data[28] = 32
+    data[34] = 24
+    data
+}
+
+fn command(ctx: *Context) -> str {
+    program(ctx, "examples/changes.jihoop", format(ctx.mem, f"{ctx.tmp}/changes"))
+}
+
+// Count even alpha-only changes and exclude unchanged pixels inside the box.
+pub fn test_changes(ctx: *Context) {
+    let bin = command(ctx)
+    let a = format(ctx.mem, f"{ctx.tmp}/old snapshot.bmp")
+    let b = format(ctx.mem, f"{ctx.tmp}/새 그림.bmp")
+    var data = frame()
+    write(ctx, a, str(data[..]))
+    expect_command(ctx, [bin, a, a], 0, exact("0 0 0 0 0\n"), exact(""))
+    data[77] = 255
+    write(ctx, b, str(data[..]))
+    expect_command(ctx, [bin, a, b], 0, exact("1 2 1 1 1\n"), exact(""))
+    data[58] = 1
+    data[61] = 255
+    replace_file(ctx, b, str(data[..]))
+    expect_command(ctx, [bin, b, a], 0, exact("2 1 0 2 2\n"), exact(""))
+    data[54] = 255
+    data[57] = 255
+    replace_file(ctx, b, str(data[..]))
+    expect_command(ctx, [bin, a, b], 0, exact("3 0 0 3 2\n"), exact(""))
+    expect_command(ctx, [bin], 1, exact(""), exact("usage: changes BEFORE.bmp AFTER.bmp\n"))
+}
+
+// Reject every truncated prefix and any change to this snapshot's header.
+pub fn test_invalid(ctx: *Context) {
+    let bin = command(ctx)
+    let a = format(ctx.mem, f"{ctx.tmp}/original.bmp")
+    let b = format(ctx.mem, f"{ctx.tmp}/candidate.bmp")
+    var data = frame()
+    write(ctx, a, str(data[..]))
+    expect_command(ctx, [bin, a, b], 2, exact(""), exact(INVALID))
+    for end in 0..data.len {
+        replace_file(ctx, b, str(data[..end]))
+        expect_command(ctx, [bin, a, b], 2, exact(""), exact(INVALID))
+    }
+    for i in 0..54 {
+        data[i] = data[i] ^ 1
+        replace_file(ctx, b, str(data[..]))
+        expect_command(ctx, [bin, b, a], 2, exact(""), exact(INVALID))
+        data[i] = data[i] ^ 1
+    }
+    // Same byte count, different row boundaries.
+    data[18] = 2
+    data[22] = 253
+    replace_file(ctx, b, str(data[..]))
+    expect_command(ctx, [bin, a, b], 2, exact(""), exact(INVALID))
+    expect_command(ctx, [bin, b, b], 0, exact("0 0 0 0 0\n"), exact(""))
+}
+
+// Cross-build the file-only tool, including a Jihoox executable.
+pub fn test_targets(ctx: *Context) {
+    var cross = *ctx
+    for target in ["x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-windows", "wasm32-wasi", "jihoox"] {
+        cross.target = str(target)
+        let output = format(ctx.mem, f"{ctx.tmp}/changes-{target}")
+        expect_image(program(&cross, "examples/changes.jihoop", output), cross.target)
+    }
+}

@@ -1,0 +1,42 @@
+import "../changes.jihoop" { Change, change, changes, changedPixels, left, top, width, height }
+
+def secondPath(args : List(String)) : String =
+    match args { nil => "", cons(_, rest) => valueOr(headList(rest), "") }
+
+def valid(result : Option(Change)) : Bool =
+    match result { none => false, some(_) => true }
+
+def compareFiles(first second : String) : Option(Change) ! {Files, Alloc, State} {
+    let old = readFile(first)
+    with a = bytes(valueOr(old, "")) {
+        let next = readFile(second)
+        with b = bytes(valueOr(next, "")) {
+            changes(&mut a, &mut b)
+        } else { none(Change) }
+    } else { none(Change) }
+}
+
+def main() : Unit ! {Files, Alloc, State, IO} {
+    let args = getArgs()
+    if lengthList(args) == 2 {
+        let result = compareFiles(valueOr(headList(args), ""), secondPath(args))
+        if valid(result) {
+            let c = valueOr(result, change(0u64, 0u64, 0u64, 0u64, 0u64))
+            print(changedPixels(c))
+            print(" ")
+            print(left(c))
+            print(" ")
+            print(top(c))
+            print(" ")
+            print(width(c))
+            print(" ")
+            println(height(c))
+        } else {
+            eprintln("Expected two same-size Canvas snapshots.")
+            exit(2u8)
+        }
+    } else {
+        eprintln("usage: changes BEFORE.bmp AFTER.bmp")
+        exit(1u8)
+    }
+}
