@@ -9,7 +9,7 @@ Wayland 클라이언트입니다. 도형과 클리핑, 텍스처, 입력, 화면
 
 ## 실행
 
-Linux에 Jihoop 0.26.0과 Vulkan 1.1 드라이버를 준비하세요. 대화형 예제에는
+Linux에 Jihoop 0.30.0과 Vulkan 1.1 드라이버를 준비하세요. 대화형 예제에는
 Wayland 세션도 필요합니다. 포인터나 방향키, Space로 강조한 타일을 옮기세요.
 F11로 전체 화면을 전환합니다. Escape를 누르면 전체 화면에서 창으로 돌아오고
 창에서 누르면 종료합니다.
@@ -19,6 +19,26 @@ jihoop build
 out/canvas --offscreen
 out/canvas --snapshot out/tiles.bmp
 out/canvas
+```
+
+## RGBA8 픽셀 올리기
+
+`image_rgba`는 GUI의 글리프 합성기와 [같은 픽셀 연산](pixels.jihoop)을
+사용합니다. 텍스처 필터를 적용하기 전에 알파를 곱하지 않은 RGBA8을 알파를
+곱한 BGRA8로 바꿉니다. 예를 들어 채널 값이 255이고 알파가 128이면 결과는
+128입니다. 이미 알파를 곱한 BGRA8은 `upload_bgra`로 바로 올리세요.
+
+`jihoop test --offline package/pixels`는 색상 채널과 알파의 65,536가지
+조합을 모두 정수 나눗셈과 비교합니다. Vulkan 장치가 있으면 `render/pixels`로
+정렬되지 않은 주소에서 같은 범위의 값을 올리고 실제로 그린 결과를 확인할 수
+있습니다. 반올림 나눗셈, 곱셈식의 동치, 채널 상한과 합성 경곗값을 다룬
+[네 가지 증명](tests/pixels.jihoop)은 독립 검증기로 확인하세요.
+
+```sh
+jihoop test --offline render/pixels
+jihoop check --offline --cubical-proof out/pixels.jcube tests/pixels.jihoop
+jihoop check --offline --cubical-goals out/pixels.jgoals tests/pixels.jihoop
+jproof out/pixels.jcube out/pixels.jgoals
 ```
 
 ## 프레임 저장

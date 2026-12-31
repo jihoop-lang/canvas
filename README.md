@@ -9,7 +9,7 @@ text and widgets. Jway runs the display server.
 
 ## Try it
 
-With Jihoop 0.26.0 on Linux and a Vulkan 1.1 driver, run the commands below.
+With Jihoop 0.30.0 on Linux and a Vulkan 1.1 driver, run the commands below.
 The interactive example also needs a Wayland session. Move the pointer over
 the tiles or use the arrow keys or Space. F11 toggles fullscreen. Escape
 leaves fullscreen or quits from a window.
@@ -19,6 +19,27 @@ jihoop build
 out/canvas --offscreen
 out/canvas --snapshot out/tiles.bmp
 out/canvas
+```
+
+## Upload RGBA8 pixels
+
+`image_rgba` uses the [same checked arithmetic](pixels.jihoop) as GUI's
+glyph compositor. It converts straight RGBA8 to premultiplied BGRA8 before
+texture filtering. A channel of 255 at half coverage (128) becomes 128.
+For already premultiplied BGRA8 use `upload_bgra` directly.
+
+`jihoop test --offline package/pixels` checks all 65,536 channel and alpha
+pairs against integer division. With a Vulkan device, `render/pixels`
+uploads the same range of values from an unaligned source and checks the
+actual readback. Replay the [four proofs](tests/pixels.jihoop) independently
+for rounded division, the factored multiplier, channel bounds and the two
+coverage endpoints.
+
+```sh
+jihoop test --offline render/pixels
+jihoop check --offline --cubical-proof out/pixels.jcube tests/pixels.jihoop
+jihoop check --offline --cubical-goals out/pixels.jgoals tests/pixels.jihoop
+jproof out/pixels.jcube out/pixels.jgoals
 ```
 
 ## Save a frame

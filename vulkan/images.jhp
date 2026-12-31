@@ -15,11 +15,11 @@ fn release_images(r: *Renderer) {
 fn premultiply(dst: *u8, src: *u8, size: i64) {
     var i = 0
     while i < size {
-        let alpha = src[i + 3] as i64
-        dst[i] = ((src[i + 2] as i64 * alpha + 127) / 255) as u8
-        dst[i + 1] = ((src[i + 1] as i64 * alpha + 127) / 255) as u8
-        dst[i + 2] = ((src[i] as i64 * alpha + 127) / 255) as u8
-        dst[i + 3] = alpha as u8
+        let alpha = src[i + 3]
+        dst[i] = channels.premultiply(src[i + 2], alpha)
+        dst[i + 1] = channels.premultiply(src[i + 1], alpha)
+        dst[i + 2] = channels.premultiply(src[i], alpha)
+        dst[i + 3] = alpha
         i += 4
     }
 }

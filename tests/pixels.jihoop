@@ -1,0 +1,19 @@
+import "../pixels.jihoop" { round255, premultiply, mix }
+
+// The quotient and remainder specify nearest-integer division, even
+// when the rounded quotient is larger than a single channel.
+def nearest(product : u16) : Bool =
+    let q = round255(product) as u32 in
+    let p = (product as u32) + 127 in
+    q * 255 <= p && p - q * 255 < 255
+
+pub def exactRounding(product : u16) : nearest(product) ≡ true by bv_decide
+
+pub def factored(channel alpha : u8) :
+    premultiply(channel, alpha) ≡ (round255((channel as u16) * (alpha as u16)) as u8) by bv_decide
+
+pub def channelBound(channel alpha : u8) :
+    (premultiply(channel, alpha) <= alpha) ≡ true by bv_decide
+
+pub def endpoints(front back : u8) :
+    (mix(front, back, 0u8) == back && mix(front, back, 255u8) == front) ≡ true by bv_decide
