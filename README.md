@@ -2,10 +2,10 @@
 
 [Korean](README.ko.md)
 
-Canvas is the Vulkan renderer and Wayland client used by Jihoop GUI and the
-Jway Vulkan compositor. A small drawing program needs only this package.
-It includes shapes, clipping, textures, input and presentation. GUI provides
-text and widgets. Jway runs the display server.
+Draw onto a CPU image, a native Jihoox window or a Linux Wayland surface.
+This package includes shapes, clipping, composition, damage and input.
+Jihoop GUI adds text. On Linux, GUI and Jway also use Canvas for Vulkan
+rendering and presentation.
 
 ## Try it
 
@@ -20,6 +20,76 @@ out/canvas --offscreen
 out/canvas --snapshot out/tiles.bmp
 out/canvas
 ```
+
+## Draw on the CPU
+
+Use [`canvas.cpu`](cpu.jhp) for a headless frame, an editor buffer or
+a compositor. All coordinates are physical pixels. This example works
+with Jihoop 0.30.0 and needs only the Canvas package.
+
+```jihoop
+import canvas.cpu as c
+
+fn main() -> i64 {
+    var s = zeroed(c.Surface)
+    if !c.offscreen(&s, 320, 180) { return 1 }
+    defer c.release(&s)
+    let box = c.rect(24, 24, 272, 132)
+    if !c.clear(&s, 0x101e2a) ||
+        !c.gradient(&s, box, 18, 0x365866, 0x172f3e) ||
+        !c.line(&s, 68, 108, 243, 68, 4, 0x91d4cd) { return 2 }
+    println(s.width, s.height, s.stride)
+    0
+}
+```
+
+- `init(&s, words, width, height, stride)` borrows a writable `[var]u32`.
+  Keep it live until `release`. Stride counts words. Rows run from top to
+  bottom and any padding stays untouched. Both dimensions are 1–8192.
+- Each word holds premultiplied `0xAARRGGBB`. Drawing colors take
+  `0xRRGGBB`. Use `clear_alpha` or `overlay` with opacity 0–255.
+- Pair each successful `clip` or `round_clip` with `unclip`. Up to
+  31 clips can overlap, including one rounded boundary. `fill`, `rounded`,
+  `gradient`, `stroke`, `line` and image operations respect them.
+- `blit` reads opaque RGB, `composite` blends premultiplied pixels and
+  `mask` tints the source alpha. They place the source rectangle's
+  top left at the destination. Keep source pixels separate from the
+  destination. For an overlapping copy within a frame use `move_pixels`.
+- A compositor can call `pointer(&s, x, y, tile)` with a separate
+  `POINTER_AREA`-word tile. Upload the visible portion with stride
+  `POINTER_WIDTH`. The backing frame stays unchanged.
+
+## Run Compass on Jihoox
+
+[`canvas.jihoox`](jihoox.jhp) adds a window and input to the same drawing
+API. Use a sibling [Jihoox](https://github.com/jihoop-lang/jihoox)
+checkout with the native window SDK including `window.direct`.
+
+```sh
+jihoop test --offline cpu
+jihoop -C ../jihoox build sdk --offline
+JIHOOP_LIB="$PWD/../jihoox/out/sdk/lib" jihoop build compass --offline -O3
+```
+
+Include `out/compass` as `/bin/compass` in the guest image. At the Jihoox
+prompt run `:run /bin/compass`. Move the compass with the mouse or arrow
+keys. Escape exits. [The same entry](examples/jihoox.jhp) also runs in a
+JWC window. It needs no Vulkan loader, Wayland socket or fonts.
+
+1. Zero a `Window`, call `open(&w, name)` and defer `close(&w)`.
+   Draw on `&w.surface` and call `present(&w)`. Canvas draws a pointer on
+   the foreground display. Inside JWC the compositor owns the pointer.
+2. Start each complete frame with `clear` or `clear_alpha`. To reduce the
+   transfer, call `damage` with both the old and new bounds of anything
+   that moved. Omitting damage submits the whole frame. One empty region
+   submits nothing. The first frame and a resize always repaint in full.
+3. `next(&w, &event, timeout_ms)` returns 1 for an event, 0 for a timeout
+   or a negative error. Use −1 to wait, 0 to poll or a positive timeout
+   with the clock service. `KEY` separates the shortcut key, modifiers and
+   Unicode scalar. `POINTER` gives position, buttons and wheel movement.
+4. On `RESIZE`, use the updated dimensions and discard any saved pixel
+   slice. `FOCUS` reports activity in `event.key`. Treat `CLOSE` as a
+   request, so the application can save work before leaving.
 
 ## Upload RGBA8 pixels
 

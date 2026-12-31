@@ -2,10 +2,10 @@
 
 [English](README.md)
 
-Canvas는 Jihoop GUI와 Jway의 Vulkan 컴포지터가 함께 쓰는 Vulkan 렌더러이자
-Wayland 클라이언트입니다. 도형과 클리핑, 텍스처, 입력, 화면 출력을 제공하므로
-작은 드로잉 프로그램은 이 패키지만으로 만들 수 있습니다. 글꼴과 위젯은 GUI,
-디스플레이 서버는 Jway가 담당합니다.
+CPU 이미지나 Jihoox 창, Linux의 Wayland 창에 그림을 그립니다.
+Canvas는 도형 그리기와 클리핑, 이미지 합성, 변경 영역 관리, 입력을
+담당합니다. 글자는 Jihoop GUI로 그릴 수 있습니다. Linux에서는 GUI와
+Jway가 Canvas의 Vulkan 렌더러로 화면을 그려 내보냅니다.
 
 ## 실행
 
@@ -20,6 +20,79 @@ out/canvas --offscreen
 out/canvas --snapshot out/tiles.bmp
 out/canvas
 ```
+
+## CPU로 그리기
+
+화면 없이 이미지를 만들거나 편집기 버퍼, 컴포지터를 구현할 때는
+[`canvas.cpu`](cpu.jhp)를 사용하세요. 좌표 단위는 실제 픽셀입니다.
+Jihoop 0.30.0과 Canvas만 있으면 아래 예제를 실행할 수 있습니다.
+
+```jihoop
+import canvas.cpu as c
+
+fn main() -> i64 {
+    var s = zeroed(c.Surface)
+    if !c.offscreen(&s, 320, 180) { return 1 }
+    defer c.release(&s)
+    let box = c.rect(24, 24, 272, 132)
+    if !c.clear(&s, 0x101e2a) ||
+        !c.gradient(&s, box, 18, 0x365866, 0x172f3e) ||
+        !c.line(&s, 68, 108, 243, 68, 4, 0x91d4cd) { return 2 }
+    println(s.width, s.height, s.stride)
+    0
+}
+```
+
+- `init(&s, words, width, height, stride)`는 쓸 수 있는 `[var]u32`를
+  빌립니다. `release`할 때까지 버퍼를 유지하세요. 한 행에서 다음 행까지의
+  간격은 워드 단위입니다. 위에서 아래로 그리며 행 끝의 여백은 건드리지
+  않습니다. 너비와 높이는 각각 1~8192픽셀입니다.
+- 워드에는 알파를 미리 곱한 `0xAARRGGBB`를 저장합니다. 그리기 함수의
+  색상은 `0xRRGGBB`입니다. `clear_alpha`와 `overlay`는 불투명도를
+  0~255로 받습니다.
+- `clip`이나 `round_clip`이 성공할 때마다 `unclip`으로 한 단계씩
+  되돌리세요. 둥근 경계 하나를 포함해 31단계까지 겹칠 수 있습니다.
+  `fill`, `rounded`, `gradient`, `stroke`, `line`과 이미지 합성에 적용됩니다.
+- `blit`은 불투명한 RGB를 복사하고 `composite`는 알파를 미리 곱한
+  픽셀을 합성합니다. `mask`는 원본 알파에 색을 입힙니다. 원본 사각형의
+  왼쪽 위가 목적지 좌표에 놓입니다. 원본과 목적지 버퍼를 분리하세요.
+  같은 프레임 안에서 영역이 겹칠 수 있다면 `move_pixels`를 사용하세요.
+- 컴포지터는 별도의 `POINTER_AREA`워드 버퍼로 `pointer(&s, x, y, tile)`을
+  호출할 수 있습니다. 행 간격을 `POINTER_WIDTH`로 지정해 보이는 부분만
+  전송하세요. 프레임 원본은 그대로 유지됩니다.
+
+## Jihoox에서 나침반 실행하기
+
+[`canvas.jihoox`](jihoox.jhp)는 CPU 그리기 API에 창과 입력을 더합니다.
+같은 상위 디렉터리에 [Jihoox](https://github.com/jihoop-lang/jihoox)를
+준비하세요. 창 SDK에 `window.direct`가 포함된 버전이 필요합니다.
+
+```sh
+jihoop test --offline cpu
+jihoop -C ../jihoox build sdk --offline
+JIHOOP_LIB="$PWD/../jihoox/out/sdk/lib" jihoop build compass --offline -O3
+```
+
+게스트 이미지에 `out/compass`를 `/bin/compass`로 넣고 Jihoox 프롬프트에서
+`:run /bin/compass`를 실행하세요. 마우스나 방향키로 나침반을 옮기고
+Esc로 닫습니다. [같은 프로그램](examples/jihoox.jhp)을 JWC 창에서도
+실행할 수 있습니다. Vulkan 로더, Wayland 소켓, 글꼴은 필요 없습니다.
+
+1. `Window`를 0으로 초기화하고 `open(&w, name)`이 성공하면
+   `defer close(&w)`를 등록하세요. `&w.surface`에 그린 뒤 `present(&w)`로
+   내보냅니다. 화면을 직접 쓸 때는 Canvas가, JWC 안에서는 컴포지터가
+   포인터를 그립니다.
+2. 매 프레임 `clear`나 `clear_alpha`로 시작해 장면 전체를 그리세요.
+   전송량을 줄이려면 이동한 물체의 이전 영역과 새 영역을 모두 `damage`에
+   넘깁니다. 생략하면 프레임 전체를, 빈 영역 하나만 지정하면 아무것도
+   전송하지 않습니다. 첫 프레임과 크기가 바뀐 직후에는 항상 전체를 보냅니다.
+3. `next(&w, &event, timeout_ms)`는 이벤트가 오면 1, 시간이 지나면 0,
+   오류가 나면 음수를 반환합니다. −1은 계속 기다리고 0은 즉시 확인합니다.
+   양수는 시계 서비스가 필요합니다. `KEY`는 단축키용 키 코드와 조합 키,
+   유니코드 스칼라 값을 구분합니다. `POINTER`는 좌표, 버튼, 휠을 담습니다.
+4. `RESIZE`를 받으면 저장한 픽셀 슬라이스를 버리고 갱신된 크기를 쓰세요.
+   `FOCUS`의 `event.key`는 활성 상태를 나타냅니다. `CLOSE`는 닫기
+   요청이므로 작업을 저장한 뒤 종료할 수 있습니다.
 
 ## RGBA8 픽셀 올리기
 
