@@ -2,14 +2,14 @@
 
 [Korean](README.ko.md)
 
-Draw onto a CPU image, a native Jihoox window or a Linux Wayland surface.
-This package includes shapes, clipping, composition, damage and input.
-Jihoop GUI adds text. On Linux, GUI and Jway also use Canvas for Vulkan
-rendering and presentation.
+Canvas is the Vulkan renderer and Wayland client used by Jihoop GUI and the
+Jway Vulkan compositor. A small drawing program needs only this package.
+It includes shapes, clipping, textures, input and presentation. GUI provides
+text and widgets. Jway runs the display server.
 
 ## Try it
 
-With Jihoop 0.30.0 on Linux and a Vulkan 1.1 driver, run the commands below.
+With Jihoop 0.26.0 on Linux and a Vulkan 1.1 driver, run the commands below.
 The interactive example also needs a Wayland session. Move the pointer over
 the tiles or use the arrow keys or Space. F11 toggles fullscreen. Escape
 leaves fullscreen or quits from a window.
@@ -20,110 +20,6 @@ out/canvas --offscreen
 out/canvas --snapshot out/tiles.bmp
 out/canvas
 ```
-
-## Draw on the CPU
-
-Use [`canvas.cpu`](cpu.jhp) for a headless frame, an editor buffer or
-a compositor. All coordinates are physical pixels. This example works
-with Jihoop 0.30.0 and needs only the Canvas package.
-
-```jihoop
-import canvas.cpu as c
-
-fn main() -> i64 {
-    var s = zeroed(c.Surface)
-    if !c.offscreen(&s, 320, 180) { return 1 }
-    defer c.release(&s)
-    let box = c.rect(24, 24, 272, 132)
-    if !c.clear(&s, 0x101e2a) ||
-        !c.gradient(&s, box, 18, 0x365866, 0x172f3e) ||
-        !c.line(&s, 68, 108, 243, 68, 4, 0x91d4cd) { return 2 }
-    println(s.width, s.height, s.stride)
-    0
-}
-```
-
-- `init(&s, words, width, height, stride)` borrows a writable `[var]u32`.
-  Keep it live until `release`. Stride counts words. Rows run from top to
-  bottom and any padding stays untouched. Both dimensions are 1–8192.
-- Each word holds premultiplied `0xAARRGGBB`. Drawing colors take
-  `0xRRGGBB`. Use `clear_alpha` or `overlay` with opacity 0–255.
-- Pair each successful `clip` or `round_clip` with `unclip`. Up to
-  31 clips can overlap, including one rounded boundary. `fill`, `rounded`,
-  `gradient`, `stroke`, `line` and image operations respect them.
-- `blit` reads opaque RGB, `composite` blends premultiplied pixels and
-  `mask` tints the source alpha. They place the source rectangle's
-  top left at the destination. Keep source pixels separate from the
-  destination. For an overlapping copy within a frame use `move_pixels`.
-- A compositor can call `pointer(&s, x, y, tile)` with a separate
-  `POINTER_AREA`-word tile. Upload the visible portion with stride
-  `POINTER_WIDTH`. The backing frame stays unchanged.
-
-## Run Compass on Jihoox
-
-[`canvas.jihoox`](jihoox.jhp) adds a window and input to the same drawing
-API. Use a sibling [Jihoox](https://github.com/jihoop-lang/jihoox)
-checkout with the native window SDK including `window.direct`.
-
-```sh
-jihoop test --offline cpu
-jihoop -C ../jihoox build sdk --offline
-JIHOOP_LIB="$PWD/../jihoox/out/sdk/lib" jihoop build compass --offline -O3
-```
-
-Include `out/compass` as `/bin/compass` in the guest image. Enter
-`jihoox.run("/bin/compass")` at `jihoox>`. Move the compass with the mouse
-or arrow keys. Escape exits. [The same entry](examples/jihoox.jhp) also runs
-in a JWC window. It needs no Vulkan loader, Wayland socket or fonts.
-
-1. Zero a `Window`, call `open(&w, name)` and defer `close(&w)`.
-   Draw on `&w.surface` and call `present(&w)`. Canvas draws a pointer on
-   the foreground display. Inside JWC the compositor owns the pointer.
-2. Start each complete frame with `clear` or `clear_alpha`. To reduce the
-   transfer, call `damage` with both the old and new bounds of anything
-   that moved. Omitting damage submits the whole frame. One empty region
-   submits nothing. The first frame and a resize always repaint in full.
-3. `next(&w, &event, timeout_ms)` returns 1 for an event, 0 for a timeout
-   or a negative error. Use −1 to wait, 0 to poll or a positive timeout
-   with the clock service. `KEY` separates the shortcut key, modifiers and
-   Unicode scalar. `POINTER` gives position, buttons and wheel movement.
-4. On `RESIZE`, use the updated dimensions and discard any saved pixel
-   slice. `FOCUS` reports activity in `event.key`. Treat `CLOSE` as a
-   request, so the application can save work before leaving.
-
-## Upload RGBA8 pixels
-
-`image_rgba` uses the [same checked arithmetic](pixels.jihoop) as GUI's
-glyph compositor. It converts straight RGBA8 to premultiplied BGRA8 before
-texture filtering. A channel of 255 at half coverage (128) becomes 128.
-For already premultiplied BGRA8 use `upload_bgra` directly.
-
-`jihoop test --offline package/pixels` checks all 65,536 channel and alpha
-pairs against integer division. With a Vulkan device, `render/pixels`
-uploads the same range of values from an unaligned source and checks the
-actual readback. Replay the [four proofs](tests/pixels.jihoop) independently
-for rounded division, the factored multiplier, channel bounds and the two
-coverage endpoints.
-
-```sh
-jihoop test --offline render/pixels
-jihoop check --offline --cubical-proof out/pixels.jcube tests/pixels.jihoop
-jihoop check --offline --cubical-goals out/pixels.jgoals tests/pixels.jihoop
-jproof out/pixels.jcube out/pixels.jgoals
-```
-
-### Time the CPU conversion
-
-Run `jihoop run --offline -O3 testing/scalar.jhp` for the integer division
-reference and `jihoop run --offline -O3 testing/channels.jhp` for the
-[checked channel function](pixels.jihoop). The first file also works with
-Jihoop 0.29.0. Each trial converts ten 1920 × 1080 frames from an unaligned
-address. The harness checks every output byte outside the timed section.
-
-On one shared x86-64 Linux host, the median of 11 trials was 112.6 ms for
-division with Jihoop 0.29.0. With Jihoop 0.30.0 it was 128.6 ms for division
-and 104.3 ms for the checked multiplication. These figures cover only the
-CPU loop. GPU transfers and presentation take additional time.
 
 ## Save a frame
 
@@ -147,40 +43,6 @@ callback borrows a file descriptor and returns `true` for a complete image.
 Leave closing the descriptor to `publish`.
 
 Run `jihoop test snapshots/pixels snapshots/tiles` to check the saved pixels.
-
-## Compare two snapshots
-
-With Jihoop 0.30.0, [changes](examples/changes.jihoop) compares two
-saved Canvas frames without loading Vulkan or opening a display.
-
-```sh
-jihoop build changes --offline -O3
-out/changes before.bmp after.bmp
-jihoop test --offline -O3 checked
-```
-
-The five numbers are the changed pixel count, left, top, width and height
-in physical pixels. For example, `2 1 0 2 2` means two pixels changed
-inside a 2 × 2 box at (1, 0). Alpha changes count. Matching frames print
-`0 0 0 0 0`. A successful comparison exits with status 0, bad arguments
-with 1 and an unreadable or incompatible pair with 2. Files must use
-Canvas's top-down BGRA8 layout, have equal dimensions and fit the checked
-file reader's 16 MiB limit per file.
-
-The [library](changes.jihoop) checks the headers before borrowing two
-pixel windows. `changes` needs only the `State` effect. The `coversPixel`
-proof checks that updating either axis includes the new pixel and
-preserves the prior interval. Replay the proof independently after
-building the command.
-
-```sh
-jihoop check --offline --cubical-proof out/changes.jcube changes.jihoop
-jihoop check --offline --cubical-goals out/changes.jgoals changes.jihoop
-jproof out/changes.jcube out/changes.jgoals
-```
-
-With Vulkan available, run `jihoop test --offline snapshots/changes` to
-compare two frames rendered at 200% scale against the reported damage.
 
 ## Add Canvas to a project
 

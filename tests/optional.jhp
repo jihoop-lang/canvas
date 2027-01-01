@@ -2,4 +2,3 @@ pub import "abi.jhp" as abi
 pub import "shader-test.jhp" as shaders
 pub import "render.jhp" as render
 pub import "snapshots.jhp" as snapshots
-pub import "checked.jhp" as checked

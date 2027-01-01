@@ -4,7 +4,6 @@ import libjihoop.socket
 import std.testing { expect, expect_equal }
 import std.bytes { equal_bytes }
 import std.task { Context, jihoop }
-import std.arena { alloc_array }
 
 fn crosshair(w: *c.Window, position: i64, old: i64) {
     let row = c.rect(0, position, w.width, 2)
@@ -470,34 +469,4 @@ pub fn test_alpha() {
     expect(c.free_image(&dst, img))
     expect(c.clear_alpha(&w, 0x123456, 1.0) && c.present(&w))
     expect_equal((c.read_pixels(&w) as *u32)[0], 0xff123456u32)
-}
-
-// Upload an unaligned RGBA source and read back every channel and alpha combination.
-pub fn test_pixels(ctx: *Context) {
-    var w = zeroed(c.Window)
-    expect(c.offscreen(&w, 256, 256))
-    defer c.close(&w)
-    let size = 256 * 256 * 4
-    let input = alloc_array(u8, ctx.mem, size + 1) + 1
-    let expected = alloc_array(u8, ctx.mem, size)
-    for i in 0..65536 {
-        let alpha = i >> 8
-        let offset = i * 4
-        input[offset] = i as u8
-        input[offset + 1] = (i + 53) as u8
-        input[offset + 2] = (255 - i) as u8
-        input[offset + 3] = alpha as u8
-        for j in 0..3 {
-            let channel = input[offset + 2 - j] as i64
-            expected[offset + j] = ((channel * alpha + 127) / 255) as u8
-        }
-        expected[offset + 3] = alpha as u8
-    }
-    let image = c.image_rgba(&w, 256, 256, input, size)
-    expect(c.valid_image(&w, image))
-    expect(c.clear_alpha(&w, 0, 0.0) && c.blit(&w, image, c.rect(0, 0, 256, 256)))
-    expect(c.present(&w))
-    let result = c.read_pixels(&w)
-    expect(result != null && equal_bytes(result, expected, size))
-    expect(c.free_image(&w, image))
 }

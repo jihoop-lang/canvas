@@ -4,4 +4,3 @@ pub import "queue.jhp" as queue
 pub import "damage.jhp" as damage
 pub import "package.jhp" as package
 pub import "publication.jhp" as publication
-pub import "cpu.jhp" as cpu

@@ -2,14 +2,14 @@
 
 [English](README.md)
 
-CPU 이미지나 Jihoox 창, Linux의 Wayland 창에 그림을 그립니다.
-Canvas는 도형 그리기와 클리핑, 이미지 합성, 변경 영역 관리, 입력을
-담당합니다. 글자는 Jihoop GUI로 그릴 수 있습니다. Linux에서는 GUI와
-Jway가 Canvas의 Vulkan 렌더러로 화면을 그려 내보냅니다.
+Canvas는 Jihoop GUI와 Jway의 Vulkan 컴포지터가 함께 쓰는 Vulkan 렌더러이자
+Wayland 클라이언트입니다. 도형과 클리핑, 텍스처, 입력, 화면 출력을 제공하므로
+작은 드로잉 프로그램은 이 패키지만으로 만들 수 있습니다. 글꼴과 위젯은 GUI,
+디스플레이 서버는 Jway가 담당합니다.
 
 ## 실행
 
-Linux에 Jihoop 0.30.0과 Vulkan 1.1 드라이버를 준비하세요. 대화형 예제에는
+Linux에 Jihoop 0.26.0과 Vulkan 1.1 드라이버를 준비하세요. 대화형 예제에는
 Wayland 세션도 필요합니다. 포인터나 방향키, Space로 강조한 타일을 옮기세요.
 F11로 전체 화면을 전환합니다. Escape를 누르면 전체 화면에서 창으로 돌아오고
 창에서 누르면 종료합니다.
@@ -20,112 +20,6 @@ out/canvas --offscreen
 out/canvas --snapshot out/tiles.bmp
 out/canvas
 ```
-
-## CPU로 그리기
-
-화면 없이 이미지를 만들거나 편집기 버퍼, 컴포지터를 구현할 때는
-[`canvas.cpu`](cpu.jhp)를 사용하세요. 좌표 단위는 실제 픽셀입니다.
-Jihoop 0.30.0과 Canvas만 있으면 아래 예제를 실행할 수 있습니다.
-
-```jihoop
-import canvas.cpu as c
-
-fn main() -> i64 {
-    var s = zeroed(c.Surface)
-    if !c.offscreen(&s, 320, 180) { return 1 }
-    defer c.release(&s)
-    let box = c.rect(24, 24, 272, 132)
-    if !c.clear(&s, 0x101e2a) ||
-        !c.gradient(&s, box, 18, 0x365866, 0x172f3e) ||
-        !c.line(&s, 68, 108, 243, 68, 4, 0x91d4cd) { return 2 }
-    println(s.width, s.height, s.stride)
-    0
-}
-```
-
-- `init(&s, words, width, height, stride)`는 쓸 수 있는 `[var]u32`를
-  빌립니다. `release`할 때까지 버퍼를 유지하세요. 한 행에서 다음 행까지의
-  간격은 워드 단위입니다. 위에서 아래로 그리며 행 끝의 여백은 건드리지
-  않습니다. 너비와 높이는 각각 1~8192픽셀입니다.
-- 워드에는 알파를 미리 곱한 `0xAARRGGBB`를 저장합니다. 그리기 함수의
-  색상은 `0xRRGGBB`입니다. `clear_alpha`와 `overlay`는 불투명도를
-  0~255로 받습니다.
-- `clip`이나 `round_clip`이 성공할 때마다 `unclip`으로 한 단계씩
-  되돌리세요. 둥근 경계 하나를 포함해 31단계까지 겹칠 수 있습니다.
-  `fill`, `rounded`, `gradient`, `stroke`, `line`과 이미지 합성에 적용됩니다.
-- `blit`은 불투명한 RGB를 복사하고 `composite`는 알파를 미리 곱한
-  픽셀을 합성합니다. `mask`는 원본 알파에 색을 입힙니다. 원본 사각형의
-  왼쪽 위가 목적지 좌표에 놓입니다. 원본과 목적지 버퍼를 분리하세요.
-  같은 프레임 안에서 영역이 겹칠 수 있다면 `move_pixels`를 사용하세요.
-- 컴포지터는 별도의 `POINTER_AREA`워드 버퍼로 `pointer(&s, x, y, tile)`을
-  호출할 수 있습니다. 행 간격을 `POINTER_WIDTH`로 지정해 보이는 부분만
-  전송하세요. 프레임 원본은 그대로 유지됩니다.
-
-## Jihoox에서 나침반 실행하기
-
-[`canvas.jihoox`](jihoox.jhp)는 CPU 그리기 API에 창과 입력을 더합니다.
-같은 상위 디렉터리에 [Jihoox](https://github.com/jihoop-lang/jihoox)를
-준비하세요. 창 SDK에 `window.direct`가 포함된 버전이 필요합니다.
-
-```sh
-jihoop test --offline cpu
-jihoop -C ../jihoox build sdk --offline
-JIHOOP_LIB="$PWD/../jihoox/out/sdk/lib" jihoop build compass --offline -O3
-```
-
-게스트 이미지에 `out/compass`를 `/bin/compass`로 넣고 `jihoox>` 프롬프트에서
-`jihoox.run("/bin/compass")`를 입력하세요. 마우스나 방향키로 나침반을 옮기고
-Esc로 닫습니다. [같은 프로그램](examples/jihoox.jhp)을 JWC 창에서도
-실행할 수 있습니다. Vulkan 로더, Wayland 소켓, 글꼴은 필요 없습니다.
-
-1. `Window`를 0으로 초기화하고 `open(&w, name)`이 성공하면
-   `defer close(&w)`를 등록하세요. `&w.surface`에 그린 뒤 `present(&w)`로
-   내보냅니다. 화면을 직접 쓸 때는 Canvas가, JWC 안에서는 컴포지터가
-   포인터를 그립니다.
-2. 매 프레임 `clear`나 `clear_alpha`로 시작해 장면 전체를 그리세요.
-   전송량을 줄이려면 이동한 물체의 이전 영역과 새 영역을 모두 `damage`에
-   넘깁니다. 생략하면 프레임 전체를, 빈 영역 하나만 지정하면 아무것도
-   전송하지 않습니다. 첫 프레임과 크기가 바뀐 직후에는 항상 전체를 보냅니다.
-3. `next(&w, &event, timeout_ms)`는 이벤트가 오면 1, 시간이 지나면 0,
-   오류가 나면 음수를 반환합니다. −1은 계속 기다리고 0은 즉시 확인합니다.
-   양수는 시계 서비스가 필요합니다. `KEY`는 단축키용 키 코드와 조합 키,
-   유니코드 스칼라 값을 구분합니다. `POINTER`는 좌표, 버튼, 휠을 담습니다.
-4. `RESIZE`를 받으면 저장한 픽셀 슬라이스를 버리고 갱신된 크기를 쓰세요.
-   `FOCUS`의 `event.key`는 활성 상태를 나타냅니다. `CLOSE`는 닫기
-   요청이므로 작업을 저장한 뒤 종료할 수 있습니다.
-
-## RGBA8 픽셀 올리기
-
-`image_rgba`는 GUI의 글리프 합성기와 [같은 픽셀 연산](pixels.jihoop)을
-사용합니다. 텍스처 필터를 적용하기 전에 알파를 곱하지 않은 RGBA8을 알파를
-곱한 BGRA8로 바꿉니다. 예를 들어 채널 값이 255이고 알파가 128이면 결과는
-128입니다. 이미 알파를 곱한 BGRA8은 `upload_bgra`로 바로 올리세요.
-
-`jihoop test --offline package/pixels`는 색상 채널과 알파의 65,536가지
-조합을 모두 정수 나눗셈과 비교합니다. Vulkan 장치가 있으면 `render/pixels`로
-정렬되지 않은 주소에서 같은 범위의 값을 올리고 실제로 그린 결과를 확인할 수
-있습니다. 반올림 나눗셈, 곱셈식의 동치, 채널 상한과 합성 경곗값을 다룬
-[네 가지 증명](tests/pixels.jihoop)은 독립 검증기로 확인하세요.
-
-```sh
-jihoop test --offline render/pixels
-jihoop check --offline --cubical-proof out/pixels.jcube tests/pixels.jihoop
-jihoop check --offline --cubical-goals out/pixels.jgoals tests/pixels.jihoop
-jproof out/pixels.jcube out/pixels.jgoals
-```
-
-### CPU 변환 시간 재기
-
-`jihoop run --offline -O3 testing/scalar.jhp`로 정수 나눗셈을,
-`jihoop run --offline -O3 testing/channels.jhp`로
-[검증한 채널 함수](pixels.jihoop)를 측정합니다. 첫 파일은 Jihoop 0.29.0에서도
-실행할 수 있습니다. 한 번 측정할 때 정렬되지 않은 주소에서 1920 × 1080
-프레임 10개를 변환합니다. 시간을 잰 뒤 출력의 모든 바이트를 대조합니다.
-
-공유 x86-64 리눅스 환경에서 11회 측정한 중앙값은 Jihoop 0.29.0의 정수
-나눗셈이 112.6 ms였습니다. Jihoop 0.30.0에서는 정수 나눗셈이 128.6 ms,
-검증한 곱셈식이 104.3 ms였습니다. CPU 연산만 측정한 결과이며 GPU 전송과
-화면 표시에 걸리는 시간은 별도입니다.
 
 ## 프레임 저장
 
@@ -148,39 +42,6 @@ jproof out/pixels.jcube out/pixels.jgoals
 `true`를 반환합니다. 파일은 `publish`가 닫습니다.
 
 `jihoop test snapshots/pixels snapshots/tiles`로 저장된 픽셀을 확인할 수 있습니다.
-
-## 두 스냅샷 비교하기
-
-Jihoop 0.30.0에서는 [changes](examples/changes.jihoop)로 저장한 두 프레임을
-비교할 수 있습니다. Vulkan이나 디스플레이가 필요 없습니다.
-
-```sh
-jihoop build changes --offline -O3
-out/changes before.bmp after.bmp
-jihoop test --offline -O3 checked
-```
-
-출력하는 다섯 수는 순서대로 바뀐 픽셀 수와, 변경 영역의 왼쪽 및 위쪽
-좌표와 너비, 높이입니다. 모두 물리 픽셀 단위입니다. 예를 들어
-`2 1 0 2 2`이면 (1, 0)에서 시작하는 2 × 2 영역 안에서 두 픽셀이
-바뀌었습니다. 알파 값만 바뀐 픽셀도 셉니다. 일치하면 `0 0 0 0 0`을
-출력합니다. 비교 성공 시 종료 코드는 0, 잘못된 인자에는 1, 읽을 수 없거나
-호환되지 않는 파일에는 2입니다. 두 파일은 같은 크기의 Canvas 상단 우선
-BGRA8 이미지여야 하며 파일 읽기 제한인 각각 16 MiB 이내여야 합니다.
-
-[라이브러리](changes.jihoop)는 헤더를 검사하고 두 이미지의 픽셀 영역을
-빌려서 비교합니다. `changes` 함수에는 `State` 효과만 필요합니다.
-`coversPixel`은 각 축의 경계를 갱신할 때 기존 구간을 유지하면서 새 픽셀도
-포함한다는 것을 증명합니다. 명령을 빌드한 뒤 증명을 독립적으로 확인하세요.
-
-```sh
-jihoop check --offline --cubical-proof out/changes.jcube changes.jihoop
-jihoop check --offline --cubical-goals out/changes.jgoals changes.jihoop
-jproof out/changes.jcube out/changes.jgoals
-```
-
-Vulkan을 쓸 수 있다면 `jihoop test --offline snapshots/changes`로 200%
-배율에서 그린 두 프레임의 차이가 보고된 변경 영역과 일치하는지 확인하세요.
 
 ## 프로젝트에 Canvas 추가하기
 

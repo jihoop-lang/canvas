@@ -1,15 +1,4 @@
-import std.build { Context, project, program, mkdir, jihoop }
+import std.build { Context, project }
 
 // Build the interactive damage example.
 pub fn build(ctx: *Context) { project(ctx) }
-
-// Compare saved BGRA8 snapshots without loading a renderer.
-pub fn changes(ctx: *Context) {
-    program(ctx, "examples/changes.jihoop", "out/changes");
-}
-
-// Cross-compile the compass against the Jihoox SDK selected by JIHOOP_LIB.
-pub fn compass(ctx: *Context) {
-    mkdir(ctx, "out")
-    jihoop(ctx, ["build", "--offline", "--target", "jihoox", "--static-safety", ctx.opt, "examples/jihoox.jhp", "-o", "out/compass"])
-}

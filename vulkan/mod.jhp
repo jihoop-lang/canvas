@@ -1,7 +1,6 @@
 // One graphics queue and one reusable command buffer. Completion is fenced
 // before the host or a display server takes ownership of the output.
 import "api.jhp" as vk
-import "../pixels.jihoop" as channels
 import "../src/coords.jhp" { Rect, rect, intersect, bounded }
 import "../src/region.jhp" as areas
 import "shaders.jhp" as shaders
