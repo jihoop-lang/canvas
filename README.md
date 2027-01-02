@@ -9,7 +9,7 @@ text and widgets. Jway runs the display server.
 
 ## Try it
 
-With Jihoop 0.26.0 on Linux and a Vulkan 1.1 driver, run the commands below.
+With Jihoop main on Linux and a Vulkan 1.1 driver, run the commands below.
 The interactive example also needs a Wayland session. Move the pointer over
 the tiles or use the arrow keys or Space. F11 toggles fullscreen. Escape
 leaves fullscreen or quits from a window.
