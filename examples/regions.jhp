@@ -1,7 +1,8 @@
 // Hover or click to move the accent tile. Report the old and new positions.
+import "../project.jhp" { project }
 import "../mod.jhp" as c
 import std.bytes { equal }
-import std.io { print_int, print, println, put }
+import std.io { print_int, print, put }
 
 const COLS = 12
 const ROWS = 8
@@ -84,7 +85,8 @@ fn run(w: *c.Window, demo: bool, snapshot: *u8) -> i64 {
 
 fn main(argc: i64, argv: **u8) -> i64 {
     if argc == 2 && equal(argv[1], "--version") {
-        println("canvas 0.2.0")
+        let p = project()
+        println(f"{p.name} {p.version}")
         return 0
     }
     let snapshot = argc == 3 && equal(argv[1], "--snapshot")

@@ -47,7 +47,7 @@ fn shader(r: *Renderer, code: *shaders.Shader, out: **vk.ShaderModule) -> bool {
     check(r.d.createShaderModule(r.device, &info, null, out), "vkCreateShaderModule")
 }
 
-fn graphics(r: *Renderer, vs: *vk.ShaderModule, fs: *vk.ShaderModule) -> bool {
+fn graphics(r: *Renderer, vs: *vk.ShaderModule, fs: *vk.ShaderModule, result: **vk.Pipeline) -> bool {
     var stages = zeroed([2]vk.PipelineShaderStageCreateInfo)
     stages[0].sType = 18
     stages[0].stage = 1
@@ -120,21 +120,32 @@ fn graphics(r: *Renderer, vs: *vk.ShaderModule, fs: *vk.ShaderModule) -> bool {
     info.layout = r.layout
     info.renderPass = r.pass
     info.basePipelineIndex = -1
-    check(r.d.createGraphicsPipelines(r.device, null, 1, &info, null, &r.pipeline), "vkCreateGraphicsPipelines")
+    check(r.d.createGraphicsPipelines(r.device, null, 1, &info, null, result), "vkCreateGraphicsPipelines")
 }
 
 fn pipeline(a: *mem.Arena, r: *Renderer) -> bool {
     var layout = zeroed(vk.PipelineLayoutCreateInfo)
     layout.sType = 30
-    var constants = vk.PushConstantRange { stageFlags: 16, offset: 0, size: CUT_BYTES }
+    var constants = vk.PushConstantRange { stageFlags: 17, offset: 0, size: PROJECT_BYTES }
     layout.pushConstantRangeCount = 1
     layout.pPushConstantRanges = &constants
     layout.setLayoutCount = 1
     layout.pSetLayouts = &r.bindings
     if !check(r.d.createPipelineLayout(r.device, &layout, null, &r.layout), "vkCreatePipelineLayout") { return false }
+    create_pipeline(a, r, false, &r.pipeline)
+}
+
+fn projected_pipeline(r: *Renderer) -> bool {
+    let a = mem.arena()
+    defer mem.release(a)
+    create_pipeline(a, r, true, &r.projected)
+}
+
+fn create_pipeline(a: *mem.Arena, r: *Renderer, projected: bool, result: **vk.Pipeline) -> bool {
     var vs: *vk.ShaderModule = null
     var fs: *vk.ShaderModule = null
-    let ok = shader(r, shaders.vertex(a), &vs) && shader(r, shaders.fragment(a), &fs) && graphics(r, vs, fs)
+    let ok = shader(r, shaders.vertex_stage(a, projected), &vs) &&
+             shader(r, shaders.fragment_stage(a, projected), &fs) && graphics(r, vs, fs, result)
     r.d.destroyShaderModule(r.device, fs, null)
     r.d.destroyShaderModule(r.device, vs, null)
     ok

@@ -7,8 +7,14 @@ include "spirv.jhp"
 
 // Four vertices per instance in triangle-strip order. Each instance
 // describes an affine frame, a texture rectangle and two gradient stops.
-pub fn vertex(a: *memory.Arena) -> *Shader {
-    let m = module(a, true)
+pub fn vertex(a: *memory.Arena) -> *Shader { vertex_stage(a, false) }
+
+fn parameter(m: *Shader, id: i64) -> i64 {
+    load(m, V4, binary(m, 65, CUT_V4, CUT, id))
+}
+
+pub fn vertex_stage(a: *memory.Arena, projected: bool) -> *Shader {
+    let m = module(a, true, projected)
     let index = load(m, INT, VERTEX_INDEX)
     let u = unary(m, 111, F32, binary(m, 199, INT, index, I_ONE))
     let v = unary(m, 111, F32, binary(m, 194, INT, index, I_ONE))
@@ -24,7 +30,21 @@ pub fn vertex(a: *memory.Arena) -> *Shader {
     let dy = binary(m, SCALE, V2, swizzle(m, effect, 0), v)
     let position = binary(m, FADD, V2, swizzle(m, frame, 0), binary(m, FADD, V2, dx, dy))
     let clip = fresh(m)
-    op(m, 80, [V4, clip, position, ZERO, ONE])
+    if projected {
+        let x = parameter(m, I_THREE)
+        let y = parameter(m, I_FOUR)
+        let w = parameter(m, I_FIVE)
+        let point = fresh(m)
+        op(m, 80, [V4, point, position, ONE, ZERO])
+        // OpDot. Retain homogeneous W for perspective-correct interpolation
+        // of coverage, image coordinates and the moving clip rectangle.
+        let px = binary(m, 148, F32, x, point)
+        let py = binary(m, 148, F32, y, point)
+        let pw = binary(m, 148, F32, w, point)
+        op(m, 80, [V4, clip, px, py, ZERO, pw])
+        let half_view = pair(m, component(m, x, 3), component(m, y, 3))
+        store(m, PLANE, binary(m, FMUL, V2, binary(m, FADD, V2, position, ONE2), half_view))
+    } else { op(m, 80, [V4, clip, position, ZERO, ONE]) }
     store(m, binary(m, 65, OUTPUT_V4, POSITION, I_ZERO), clip)
 
     let diff = binary(m, FSUB, V4, bottom, top)
@@ -58,8 +78,10 @@ fn saturate(m: *Shader, value: i64) -> i64 {
 // Signed distance to a rounded rectangle in pixel units. The inner
 // distance provides a stroke. Solid fills use a stroke wider than the box.
 // Text uses the same blend path with premultiplied white masks or color glyphs.
-pub fn fragment(a: *memory.Arena) -> *Shader {
-    let m = module(a, false)
+pub fn fragment(a: *memory.Arena) -> *Shader { fragment_stage(a, false) }
+
+pub fn fragment_stage(a: *memory.Arena, projected: bool) -> *Shader {
+    let m = module(a, false, projected)
     let color = load(m, V4, COLOR)
     let p = load(m, V2, LOCAL)
     let shape = load(m, V4, SHAPE)
@@ -75,9 +97,17 @@ pub fn fragment(a: *memory.Arena) -> *Shader {
     // constants supply the rounded ancestor shared by all its children.
     let cut = load(m, V4, binary(m, 65, CUT_V4, CUT, I_ZERO))
     let rounding = load(m, F32, binary(m, 65, CUT_F32, CUT, I_TWO))
-    let xy = swizzle(m, load(m, V4, FRAG_COORD), 0)
+    let xy = if projected { load(m, V2, PLANE) } else { swizzle(m, load(m, V4, FRAG_COORD), 0) }
     let local = binary(m, FSUB, V2, xy, swizzle(m, cut, 0))
-    let limit = distance(m, local, swizzle(m, cut, 2), rounding)
+    var limit = distance(m, local, swizzle(m, cut, 2), rounding)
+    if projected {
+        let rect = parameter(m, I_SIX)
+        let left_top = binary(m, FSUB, V2, swizzle(m, rect, 0), xy)
+        let right_bottom = binary(m, FSUB, V2, xy, swizzle(m, rect, 2))
+        let sides = ext2(m, MAX, V2, left_top, right_bottom)
+        let rectangle = ext2(m, MAX, F32, component(m, sides, 0), component(m, sides, 1))
+        limit = ext2(m, MAX, F32, limit, rectangle)
+    }
     let clipped = saturate(m, binary(m, FSUB, F32, HALF, limit))
     let coverage = binary(m, FMUL, F32, saturate(m, alpha), clipped)
 

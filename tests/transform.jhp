@@ -1,0 +1,28 @@
+import "../mod.jhp" as c
+import "../transform.jhp" as t
+import std.testing { expect, expect_equal }
+
+// Invert the same matrix used for drawing, including a projected shear.
+pub fn test_projection() {
+    let b = c.rect(60, 50, 90, 70)
+    let turn = t.rotate(b, 90.0)
+    let p = t.project(turn, 60, 50)
+    expect(p.valid && p.x == 140 && p.y == 40)
+    expect_equal(t.bounds(t.identity(), b), b)
+    expect_equal(t.bounds(t.translate(-2.3, 3.7), b), c.rect(57, 53, 91, 71))
+    let zoom = t.compose(t.scale(b, 1.5, 2.0), t.tilt(b, 0.2, 0.2))
+    let box = t.bounds(zoom, b)
+    expect(c.bounded(box))
+    for x in 60..150 {
+        for y in 50..120 {
+            let q = t.project(zoom, x, y)
+            expect(q.valid && c.contains(box, q.x, q.y))
+            let local = t.unproject(zoom, q.x, q.y)
+            expect(local.valid && local.x >= x - 1 && local.x <= x + 1 && local.y >= y - 1 && local.y <= y + 1)
+        }
+    }
+    expect(!t.valid(t.scale(b, 0.0, 1.0)))
+    expect(!t.project(t.tilt(b, 1.0, 1.0), 0, 0).valid)
+    expect(!t.unproject(zeroed(t.Transform), 1, 1).valid)
+    expect_equal(t.bounds(turn, zeroed(c.Rect)), zeroed(c.Rect))
+}

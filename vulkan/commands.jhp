@@ -11,6 +11,7 @@ fn valid(r: *Renderer, out: *Output, frame: *Frame) -> bool {
            b.x > out.width - b.width || b.y > out.height - b.height ||
            b.slot < 0 || b.slot > r.image_count || (b.slot != 0 && r.images[b.slot - 1].sample.set == null) ||
            b.first != first || b.count <= 0 || b.count > frame.count - first { return false }
+        if b.projection.x[3] > 0.0f32 && r.projected == null && !projected_pipeline(r) { return false }
         first += b.count
         i += 1
     }
@@ -154,7 +155,7 @@ fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect, used: *i64) {
         viewport.maxDepth = 1.0
         var offset = 0u64
         d.cmdSetViewport(cmd, 0, 1, &viewport)
-        d.cmdBindPipeline(cmd, 0, r.pipeline)
+        var active: *vk.Pipeline = null
         // Expand by one device pixel to tolerate viewport rounding at edges.
         let sx = 2.0f32 / viewport.width
         let sy = 2.0f32 / viewport.height
@@ -167,6 +168,12 @@ fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect, used: *i64) {
             let b = frame.batches + i
             let visible = intersect(box, rect(b.x, b.y, b.width, b.height))
             if visible.width == 0 { i += 1; continue }
+            let projected = b.projection.x[3] > 0.0f32
+            let pipe = if projected { r.projected } else { r.pipeline }
+            if active != pipe {
+                d.cmdBindPipeline(cmd, 0, pipe)
+                active = pipe
+            }
             if bound != b.slot {
                 bound = b.slot
                 let source = if bound == 0 { &r.atlas } else { &r.images[bound - 1].sample }
@@ -174,8 +181,14 @@ fn draw(r: *Renderer, target: *Target, frame: *Frame, box: Rect, used: *i64) {
             }
             var clip = rectangle(visible.x, visible.y, visible.width, visible.height)
             d.cmdSetScissor(cmd, 0, 1, &clip)
-            d.cmdPushConstants(cmd, r.layout, 16, 0, CUT_BYTES, (&b.cut) as *u8)
-            draw_batch(r, frame, b, b.width == visible.width && b.height == visible.height, edges, used)
+            d.cmdPushConstants(cmd, r.layout, 17, 0, CUT_BYTES, (&b.cut) as *u8)
+            if projected {
+                d.cmdPushConstants(cmd, r.layout, 17, 48, size_of(Projection) as u32, (&b.projection) as *u8)
+            }
+            // Projected quads are stored in their original coordinate system.
+            // Let the scissor trim them in screen space during a partial pass.
+            let whole = projected || (b.width == visible.width && b.height == visible.height)
+            draw_batch(r, frame, b, whole, edges, used)
             i += 1
         }
     }

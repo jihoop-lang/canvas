@@ -1,5 +1,6 @@
 import "../vulkan/mod.jhp" as gpu
 import "../wayland/mod.jhp" as wl
+import "matrix.jhp" as transform
 import "events.jhp" as events
 import "region.jhp" as areas
 import "coords.jhp" { Rect, scaled, bounded }
@@ -36,6 +37,7 @@ pub struct Window {
     masks: Masks, frame: gpu.Frame, capacity: i64, reserved: i64
     refresh: bool
     clips: [32]Rect, cuts: [32]gpu.Cut, depth: i64, clip_id: i64
+    matrix: transform.Transform, projection: gpu.Projection, project_depth: i64
     history: areas.History, changes: areas.Region, partial: bool, metrics: Stats
     private visible: areas.Region, private repaired: areas.Region, started: i64
     private shm_slot: i64
@@ -183,7 +185,8 @@ pub fn enable_text_input(w: *Window, purpose: events.TextPurpose) -> bool {
 
 pub fn text_cursor(w: *Window, cursor: Rect) -> bool {
     if !bounded(cursor) || cursor.width == 0 || cursor.height == 0 { return false }
-    w.wayland.configured && wl.text_cursor(&w.wayland, cursor)
+    let area = if w.project_depth > 0 { transform.bounds(w.matrix, cursor) } else { cursor }
+    w.wayland.configured && area.width > 0 && area.height > 0 && wl.text_cursor(&w.wayland, area)
 }
 
 // Return the flags for the input event just delivered, even if the display

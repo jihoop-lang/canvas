@@ -11,9 +11,12 @@ fn save(shader: *spirv.Shader, path: *u8) -> bool {
     ok
 }
 fn main(argc: i64, argv: **u8) -> i64 {
-    if argc != 3 { return 1 }
+    if argc != 3 && argc != 5 { return 1 }
     let a = mem.arena()
-    let ok = save(spirv.vertex(a), argv[1]) && save(spirv.fragment(a), argv[2])
+    var ok = save(spirv.vertex(a), argv[1]) && save(spirv.fragment(a), argv[2])
+    if argc == 5 {
+        ok = ok && save(spirv.vertex_stage(a, true), argv[3]) && save(spirv.fragment_stage(a, true), argv[4])
+    }
     mem.release(a)
     if !ok { return 2 }
     0

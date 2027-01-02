@@ -1,4 +1,5 @@
 import "../mod.jhp" as c
+import "../transform.jhp" as t
 import "../testing/descriptors.jhp" { close_fd, display_pair }
 import libjihoop.socket
 import std.testing { expect, expect_equal }
@@ -469,4 +470,86 @@ pub fn test_alpha() {
     expect(c.free_image(&dst, img))
     expect(c.clear_alpha(&w, 0x123456, 1.0) && c.present(&w))
     expect_equal((c.read_pixels(&w) as *u32)[0], 0xff123456u32)
+}
+
+// A screen-space ancestor clips a projected group. The rounded mask and
+// nested rectangular clip inside that group travel with its contents.
+pub fn test_projection() {
+    var w = zeroed(c.Window)
+    expect(c.offscreen(&w, 240, 140))
+    defer c.close(&w)
+    let source = c.rect(10, 20, 80, 96)
+    let m = t.compose(t.translate(113.0, -2.0), t.tilt(source, 0.18, 0.08))
+    expect(!t.begin(&w, m))
+    for scale in [120, 150, 180] {
+        expect(c.resize_offscreen(&w, 240, 140, scale))
+        for i, ink in [0xdd3366, 0x33dd88] {
+            expect(c.clear(&w, 0x030609) && !t.end(&w) && !t.begin(&w, zeroed(t.Transform)))
+            expect(c.clip(&w, c.rect(0, 0, 180, 140)))
+            expect(t.begin(&w, m) && !c.unclip(&w) && !t.begin(&w, m))
+            expect(c.round_clip(&w, source, 20) && !t.end(&w))
+            expect(c.fill(&w, source, 0xffffff))
+            expect(c.clip(&w, c.rect(20, 45, 50, 60)))
+            for x in [20, 30, 40, 50, 60] { expect(c.fill(&w, c.rect(x, 20, 10, 100), ink)) }
+            expect(c.unclip(&w) && c.unclip(&w) && t.end(&w))
+            expect(c.unclip(&w) && c.fill(&w, c.rect(0, 0, 5, 5), 0x0044ff))
+            if i != 0 { expect(c.damage(&w, t.bounds(m, source))) }
+            expect(c.present(&w))
+            let pixels = c.read_pixels(&w) as *u32
+            expect(pixels != null)
+            expect_equal(pixels[0], 0xff0044ffu32)
+            for probe in [[12, 22, 0x030609], [40, 35, 0xffffff], [40, 70, ink],
+                              [83, 70, 0x030609], [15, 70, 0xffffff]] {
+                let x = probe[0]
+                let y = probe[1]
+                let col = probe[2]
+                let q = t.project(m, x, y)
+                expect(q.valid)
+                let px = c.scaled(q.x, scale)
+                let py = c.scaled(q.y, scale)
+                expect_equal(pixels[py * w.pixels_w + px], 0xff000000u32 | col as u32)
+            }
+        }
+    }
+}
+
+// Apply opacity to premultiplied images and keep empty draws inexpensive.
+pub fn test_image_alpha() {
+    var w = zeroed(c.Window)
+    expect(c.offscreen(&w, 32, 20))
+    defer c.close(&w)
+    let img = c.image_rgba(&w, 1, 1, "\xff\x00\x00\x80", 4)
+    let box = c.rect(0, 0, 32, 20)
+    expect(c.valid_image(&w, img) && c.clear_alpha(&w, 0, 0.0))
+    expect(!c.image_cover_alpha(&w, img, box, 1.2) && !c.image_alpha(&w, img, box, -1.0))
+    expect(c.image_alpha(&w, img, box, 0.0) && w.frame.count == 0)
+    expect(c.image_cover_alpha(&w, img, box, 0.5) && c.present(&w))
+    let pixels = c.read_pixels(&w) as *u32
+    expect(pixels != null)
+    expect_equal(pixels[300], 0x40400000u32)
+}
+
+// Moving an initially offscreen element into view also moves its clip.
+// Screen-space clipping above the layer still wins.
+pub fn test_offscreen_layer() {
+    var w = zeroed(c.Window)
+    expect(c.offscreen(&w, 200, 140))
+    defer c.close(&w)
+    for scale in [120, 180] {
+        expect(c.resize_offscreen(&w, 200, 140, scale))
+        expect(c.clear(&w, 0x101010) && c.clip(&w, c.rect(0, 0, 90, 140)))
+        expect(t.begin(&w, t.translate(280.0, -180.0)))
+        let paper = c.rect(-264, 200, 140, 90)
+        expect(c.round_clip(&w, paper, 12))
+        expect(c.fill(&w, c.rect(-40000, 192, 50000, 120), 0xf8b200))
+        expect(c.line(&w, -270, 230, -110, 230, 5.0, 0x087af1))
+        expect(c.unclip(&w) && t.end(&w) && c.unclip(&w))
+        expect(c.present(&w))
+        let pixels = c.read_pixels(&w) as *u32
+        for probe in [[24, 67, 0xf8b200], [63, 50, 0x087af1], [98, 44, 0x101010], [17, 21, 0x101010]] {
+            let x = c.scaled(probe[0], scale)
+            let y = c.scaled(probe[1], scale)
+            expect_equal(pixels[y*w.pixels_w+x], 0xff000000u32 | probe[2] as u32)
+        }
+    }
 }

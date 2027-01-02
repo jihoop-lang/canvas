@@ -3,7 +3,9 @@ import std.task { Context, run }
 
 fn validate(ctx: *Context, stage: str) {
     shaders(ctx, "-O3", "")
-    run(ctx, ["spirv-val", "--target-env", "vulkan1.0", format(ctx.mem, f"{ctx.tmp}/{stage}.spv")])
+    for prefix in ["", "project-"] {
+        run(ctx, ["spirv-val", "--target-env", "vulkan1.0", format(ctx.mem, f"{ctx.tmp}/{prefix}{stage}.spv")])
+    }
 }
 
 // Validate the generated vertex module against Vulkan 1.0.

@@ -153,6 +153,26 @@ unspecified. Wayland does not report whether a window is minimized.
   and `present_dmabuf` must wait for release before reusing either slot.
   Close exported descriptors and keep sampled buffers alive through drawing.
 
+## Moving a layer
+
+Import `canvas.transform` to rotate, scale or tilt a group of primitives.
+The same matrix maps pointer events and input-method cursor rectangles.
+Call `begin` and `end` between `clear` and `present`.
+
+- `compose(parent, local)` applies the local transform first. Positive
+  angles turn clockwise in degrees. Positive lean pushes the top edge
+  right. Perspective must be strictly between −1 and 1.
+- Each successful `begin` needs one `end`. Compose matrices for multiple
+  operations on one layer. Nesting layers or starting inside a rounded
+  clip fails. A rectangular parent clip remains fixed on screen.
+  Rectangular clips and one rounded clip inside the layer move with it.
+- `project` maps a local point to the nearest screen coordinate.
+  `unproject` maps a screen pixel center back to a local pixel. Check
+  `valid` on the result. For partial redraws, include `bounds(m, r)` at
+  both the old and new positions. Include any shadow in the source box.
+- `image_alpha`, `image_region_alpha` and `image_cover_alpha` take a final
+  `f32` opacity between 0 and 1. Changing it reuses the uploaded texture.
+
 ## Clipboard
 
 On Wayland, call `copy_text(w, data, bytes)` in response to a key or button

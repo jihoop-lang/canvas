@@ -1,5 +1,5 @@
 // SPIR-V 1.0 with logical addressing and GLSL450 memory semantics.
-// Both stages share the same type IDs. Local IDs start at 64.
+// Both stages share the same type IDs. Local IDs start at 66.
 const VOID = 1
 const INT = 2
 const F32 = 3
@@ -45,6 +45,11 @@ const CUT = 57
 const CUT_V4 = 58
 const CUT_F32 = 59
 const I_TWO = 60
+const I_THREE = 61
+const I_FOUR = 62
+const I_FIVE = 63
+const I_SIX = 64
+const PLANE = 65
 
 const FADD = 129
 const FSUB = 131
@@ -77,10 +82,10 @@ fn fresh(m: *Shader) -> i64 {
     id
 }
 
-fn module(a: *memory.Arena, vertex: bool) -> *Shader {
+fn module(a: *memory.Arena, vertex: bool, projected: bool) -> *Shader {
     let m = memory.alloc_one(Shader, a)
     m.words = memory.alloc_array(u32, a, 2048)
-    m.bound = 64
+    m.bound = 66
     word(m, 0x07230203)
     word(m, 0x10000)
     word(m, 0)
@@ -90,24 +95,39 @@ fn module(a: *memory.Arena, vertex: bool) -> *Shader {
     op(m, 11, [GLSL, 0x4c534c47, 0x6474732e, 0x3035342e, 0]) // GLSL.std.450
     op(m, 14, [0, 1])
     if vertex {
-        op(m, 15, [0, MAIN, 0x6e69616d, 0, VERTEX_INDEX, POSITION, 20, 21, 22, 23, 24, 25,
-                   COLOR, TEXCOORD, LOCAL, SHAPE, FEATHER])
+        if projected {
+            op(m, 15, [0, MAIN, 0x6e69616d, 0, VERTEX_INDEX, POSITION, 20, 21, 22, 23, 24, 25,
+                       COLOR, TEXCOORD, LOCAL, SHAPE, FEATHER, PLANE])
+        } else {
+            op(m, 15, [0, MAIN, 0x6e69616d, 0, VERTEX_INDEX, POSITION, 20, 21, 22, 23, 24, 25,
+                       COLOR, TEXCOORD, LOCAL, SHAPE, FEATHER])
+        }
         op(m, 71, [VERTEX_INDEX, 11, 42])
         op(m, 72, [VERTEX_BLOCK, 0, 11, 0]) // BuiltIn Position
         op(m, 71, [VERTEX_BLOCK, 2]) // Block
         var i = 0
         while i < 6 { op(m, 71, [ATTR + i, 30, i]); i += 1 }
     } else {
-        op(m, 15, [4, MAIN, 0x6e69616d, 0, COLOR, TEXCOORD, LOCAL, SHAPE, FEATHER, PIXEL, FRAG_COORD])
+        if projected {
+            op(m, 15, [4, MAIN, 0x6e69616d, 0, COLOR, TEXCOORD, LOCAL, SHAPE, FEATHER, PIXEL, PLANE, FRAG_COORD])
+        } else {
+            op(m, 15, [4, MAIN, 0x6e69616d, 0, COLOR, TEXCOORD, LOCAL, SHAPE, FEATHER, PIXEL, FRAG_COORD])
+        }
         op(m, 16, [MAIN, 7]) // OriginUpperLeft
         op(m, 71, [FRAG_COORD, 11, 15])
+        op(m, 71, [TEXTURE, 34, 0]) // DescriptorSet
+        op(m, 71, [TEXTURE, 33, 0]) // Binding
+        op(m, 71, [PIXEL, 30, 0])
+    }
+    if !vertex || projected {
         op(m, 71, [CUT_BLOCK, 2])
         op(m, 72, [CUT_BLOCK, 0, 35, 0])  // Offset
         op(m, 72, [CUT_BLOCK, 1, 35, 16])
         op(m, 72, [CUT_BLOCK, 2, 35, 32])
-        op(m, 71, [TEXTURE, 34, 0]) // DescriptorSet
-        op(m, 71, [TEXTURE, 33, 0]) // Binding
-        op(m, 71, [PIXEL, 30, 0])
+        if projected {
+            op(m, 71, [PLANE, 30, 5])
+            for k in 3..7 { op(m, 72, [CUT_BLOCK, k, 35, 16 * k]) }
+        }
     }
     var i = 0
     while i < 5 { op(m, 71, [COLOR + i, 30, i]); i += 1 }
@@ -135,14 +155,17 @@ fn module(a: *memory.Arena, vertex: bool) -> *Shader {
         op(m, 25, [IMAGE, F32, 1, 0, 0, 0, 1, 0])
         op(m, 27, [SAMPLED, IMAGE])
         op(m, 32, [UNIFORM, 0, SAMPLED])
-        op(m, 30, [CUT_BLOCK, V4, V4, F32])
+        op(m, 59, [INPUT_V4, FRAG_COORD, 1])
+        op(m, 59, [UNIFORM, TEXTURE, 0])
+        op(m, 59, [OUTPUT_V4, PIXEL, 3])
+    }
+    if !vertex || projected {
+        if projected { op(m, 30, [CUT_BLOCK, V4, V4, F32, V4, V4, V4, V4]) }
+        else { op(m, 30, [CUT_BLOCK, V4, V4, F32]) }
         op(m, 32, [CUT_PTR, 9, CUT_BLOCK])
         op(m, 32, [CUT_V4, 9, V4])
         op(m, 32, [CUT_F32, 9, F32])
         op(m, 59, [CUT_PTR, CUT, 9]) // PushConstant
-        op(m, 59, [INPUT_V4, FRAG_COORD, 1])
-        op(m, 59, [UNIFORM, TEXTURE, 0])
-        op(m, 59, [OUTPUT_V4, PIXEL, 3])
     }
     let space = if vertex { 3 } else { 1 }
     let v4 = if vertex { OUTPUT_V4 } else { INPUT_V4 }
@@ -153,6 +176,10 @@ fn module(a: *memory.Arena, vertex: bool) -> *Shader {
     op(m, 59, [v2, LOCAL, space])
     op(m, 59, [v4, SHAPE, space])
     op(m, 59, [scalar, FEATHER, space])
+    if projected {
+        op(m, 59, [v2, PLANE, space])
+        for id in I_THREE..I_SIX + 1 { op(m, 43, [INT, id, id - I_THREE + 3]) }
+    }
     op(m, 43, [INT, I_ZERO, 0])
     op(m, 43, [INT, I_ONE, 1])
     op(m, 43, [INT, I_TWO, 2])

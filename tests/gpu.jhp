@@ -26,7 +26,7 @@ fn check(r: *gpu.Renderer, out: *gpu.Output) -> i64 {
     var batch = gpu.Batch { x: 0, y: 0, width: 24, height: 64, first: 0, count: 1,
                             cut: gpu.Cut { bounds: f32x4(16.0, 16.0, 16.0, 16.0),
                                            limits: f32x4(0.0, 0.0, 1.0, 1.0), radius: 12.0 },
-                            slot: 0, clip_id: 1 }
+                            projection: zeroed(gpu.Projection), slot: 0, clip_id: 1 }
     frame.quads = &quad
     frame.count = 1
     frame.batches = &batch

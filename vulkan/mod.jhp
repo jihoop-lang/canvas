@@ -23,9 +23,15 @@ pub struct Quad {
 pub struct Cut { bounds: f32x4, limits: f32x4, radius: f32 }
 const CUT_BYTES: u32 = (offset_of(Cut, radius) + size_of(f32)) as u32
 
+// The optional projective pipeline uses a second set of push constants.
+// Rows map NDC to homogeneous clip space, fourth lanes carry viewport data.
+// A zeroed matrix picks the normal 2D pipeline.
+pub struct Projection { x: f32x4, y: f32x4, w: f32x4, clip: f32x4 }
+const PROJECT_BYTES: u32 = (48 + size_of(Projection)) as u32
+
 pub struct Batch {
     x: i64, y: i64, width: i64, height: i64, first: i64, count: i64
-    cut: Cut, clip_id: i64, slot: i64
+    cut: Cut, projection: Projection, clip_id: i64, slot: i64
 }
 pub struct Frame {
     clear: f32x4
@@ -64,7 +70,7 @@ pub struct Renderer {
     memory: vk.PhysicalDeviceMemoryProperties, device: *vk.Device, dma: bool
     import_limit: vk.Extent3D, export_limit: vk.Extent3D
     family: u32, queue: *vk.Queue, pool: *vk.CommandPool, commands: *vk.CommandBuffer
-    fence: *vk.Fence, pass: *vk.RenderPass, preserve: *vk.RenderPass, pipeline: *vk.Pipeline, layout: *vk.PipelineLayout
+    fence: *vk.Fence, pass: *vk.RenderPass, preserve: *vk.RenderPass, pipeline: *vk.Pipeline, projected: *vk.Pipeline, layout: *vk.PipelineLayout
     bindings: *vk.DescriptorSetLayout
     images: *Slot, image_count: i64, image_capacity: i64, arena: *mem.Arena
     next_id: i64, retired: i64
@@ -102,6 +108,7 @@ pub fn close(r: *Renderer) {
         d.destroyFence(device, r.fence, null)
         release_target(r, &r.target)
         d.destroyPipeline(device, r.pipeline, null)
+        d.destroyPipeline(device, r.projected, null)
         d.destroyPipelineLayout(device, r.layout, null)
         d.destroyRenderPass(device, r.pass, null)
         d.destroyRenderPass(device, r.preserve, null)

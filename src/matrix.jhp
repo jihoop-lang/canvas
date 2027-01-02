@@ -1,0 +1,160 @@
+import "coords.jhp" { Rect, rect, bounded }
+
+pub struct Transform {
+    xx: f64, xy: f64, tx: f64
+    yx: f64, yy: f64, ty: f64
+    px: f64, py: f64, w: f64
+}
+pub struct Point { x: i64, y: i64, valid: bool }
+
+pub fn identity() -> Transform {
+    Transform { xx: 1.0, xy: 0.0, tx: 0.0, yx: 0.0, yy: 1.0, ty: 0.0, px: 0.0, py: 0.0, w: 1.0 }
+}
+
+pub fn translate(dx: f64, dy: f64) -> Transform {
+    var t = identity()
+    t.tx = dx
+    t.ty = dy
+    t
+}
+
+// Apply local first, then parent.
+pub fn compose(parent: Transform, local: Transform) -> Transform {
+    let a = parent
+    let b = local
+    Transform {
+        xx: a.xx * b.xx + a.xy * b.yx + a.tx * b.px, xy: a.xx * b.xy + a.xy * b.yy + a.tx * b.py,
+        tx: a.xx * b.tx + a.xy * b.ty + a.tx * b.w,
+        yx: a.yx * b.xx + a.yy * b.yx + a.ty * b.px, yy: a.yx * b.xy + a.yy * b.yy + a.ty * b.py,
+        ty: a.yx * b.tx + a.yy * b.ty + a.ty * b.w,
+        px: a.px * b.xx + a.py * b.yx + a.w * b.px, py: a.px * b.xy + a.py * b.yy + a.w * b.py,
+        w: a.px * b.tx + a.py * b.ty + a.w * b.w,
+    }
+}
+
+pub fn around(box: Rect, t: Transform) -> Transform {
+    if !bounded(box) { return zeroed(Transform) }
+    let x = box.x as f64 + box.width as f64 * 0.5
+    let y = box.y as f64 + box.height as f64 * 0.5
+    compose(translate(x, y), compose(t, translate(-x, -y)))
+}
+
+pub fn scale(box: Rect, horizontal: f64, vertical: f64) -> Transform {
+    var t = identity()
+    t.xx = horizontal
+    t.yy = vertical
+    around(box, t)
+}
+
+// Degrees, clockwise on a screen where y points down. Range-reduce to a
+// quarter turn to keep this independent of a host math library.
+fn sine(degrees: f64) -> f64 {
+    var d = degrees - (degrees / 360.0) as i64 as f64 * 360.0
+    if d > 180.0 { d -= 360.0 }
+    if d < -180.0 { d += 360.0 }
+    if d > 90.0 { d = 180.0 - d }
+    if d < -90.0 { d = -180.0 - d }
+    let x = d * 0.017453292519943295
+    let y = x * x
+    var term = x
+    var sum = x
+    for n in 1..10 {
+        term *= -y / (2 * n * (2 * n + 1)) as f64
+        sum += term
+    }
+    sum
+}
+
+pub fn rotate(box: Rect, degrees: f64) -> Transform {
+    if !(degrees >= -1000000.0 && degrees <= 1000000.0) { return zeroed(Transform) }
+    var t = identity()
+    t.xx = sine(90.0 - degrees)
+    t.yy = t.xx
+    t.yx = sine(degrees)
+    t.xy = -t.yx
+    around(box, t)
+}
+
+// A positive lean moves the top to the right. Positive perspective
+// foreshortens the top. The center remains fixed.
+pub fn tilt(box: Rect, lean: f64, perspective: f64) -> Transform {
+    if box.height <= 0 || !(perspective > -1.0 && perspective < 1.0) { return zeroed(Transform) }
+    var t = identity()
+    t.xy = -lean
+    t.py = -2.0 * perspective / box.height as f64
+    around(box, t)
+}
+
+fn determinant(t: Transform) -> f64 {
+    t.xx * (t.yy * t.w - t.ty * t.py) - t.xy * (t.yx * t.w - t.ty * t.px) + t.tx * (t.yx * t.py - t.yy * t.px)
+}
+
+pub fn valid(t: Transform) -> bool {
+    for n in [t.xx, t.xy, t.tx, t.yx, t.yy, t.ty, t.px, t.py, t.w] {
+        if !(n >= -1048576.0 && n <= 1048576.0) { return false }
+    }
+    let d = determinant(t)
+    d > 0.0000000001 || d < -0.0000000001
+}
+
+pub fn inverse(t: Transform) -> Transform {
+    if !valid(t) { return zeroed(Transform) }
+    let d = determinant(t)
+    Transform {
+        xx: (t.yy * t.w - t.ty * t.py) / d, xy: (t.tx * t.py - t.xy * t.w) / d, tx: (t.xy * t.ty - t.tx * t.yy) / d,
+        yx: (t.ty * t.px - t.yx * t.w) / d, yy: (t.xx * t.w - t.tx * t.px) / d, ty: (t.tx * t.yx - t.xx * t.ty) / d,
+        px: (t.yx * t.py - t.yy * t.px) / d, py: (t.xy * t.px - t.xx * t.py) / d, w: (t.xx * t.yy - t.xy * t.yx) / d,
+    }
+}
+
+fn lower(n: f64) -> i64 {
+    let i = n as i64
+    if i as f64 > n { i - 1 } else { i }
+}
+
+fn map(t: Transform, x: f64, y: f64, dx: f64, dy: f64) -> Point {
+    let w = t.px * x + t.py * y + t.w
+    if !(w > 0.00000001) { return zeroed(Point) }
+    let u = (t.xx * x + t.xy * y + t.tx) / w
+    let v = (t.yx * x + t.yy * y + t.ty) / w
+    if !(u >= -1048576.0 && u <= 1048576.0 && v >= -1048576.0 && v <= 1048576.0) {
+        return zeroed(Point)
+    }
+    Point { x: lower(u + dx), y: lower(v + dy), valid: true }
+}
+
+pub fn project(t: Transform, x: i64, y: i64) -> Point {
+    if !valid(t) { return zeroed(Point) }
+    map(t, x as f64, y as f64, 0.5, 0.5)
+}
+
+// Pointer coordinates denote pixels. Sample their centers and return the
+// half-open logical pixel containing the result, including negative values.
+pub fn unproject(t: Transform, x: i64, y: i64) -> Point {
+    map(inverse(t), x as f64 + 0.5, y as f64 + 0.5, 0.0, 0.0)
+}
+
+pub fn bounds(t: Transform, box: Rect) -> Rect {
+    if !valid(t) || !bounded(box) || box.width == 0 || box.height == 0 { return zeroed(Rect) }
+    var x0 = 1048576
+    var y0 = 1048576
+    var x1 = -1048576
+    var y1 = -1048576
+    for x in [box.x, box.x + box.width] {
+        for y in [box.y, box.y + box.height] {
+            let px = x as f64
+            let py = y as f64
+            let p = map(t, px, py, 0.0, 0.0)
+            if !p.valid { return zeroed(Rect) }
+            if p.x < x0 { x0 = p.x }
+            if p.y < y0 { y0 = p.y }
+            let w = t.px * px + t.py * py + t.w
+            let right = -lower(-(t.xx * px + t.xy * py + t.tx) / w)
+            let bottom = -lower(-(t.yx * px + t.yy * py + t.ty) / w)
+            if right > x1 { x1 = right }
+            if bottom > y1 { y1 = bottom }
+        }
+    }
+    let result = rect(x0, y0, x1 - x0, y1 - y0)
+    if bounded(result) { result } else { zeroed(Rect) }
+}

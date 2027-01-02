@@ -1,5 +1,5 @@
 import "window.jhp" { Window }
-import "coords.jhp" { Rect, rect, physical, intersect, bounded }
+import "coords.jhp" { Rect, rect, physical, overlap, bounded }
 import "../vulkan/mod.jhp" as gpu
 import std.arena { reserve_array }
 import std.time { monotonic_ns }
@@ -46,6 +46,8 @@ pub fn clear_alpha(w: *Window, rgb: i64, opacity: f32) -> bool {
     let cy = w.pixels_h as f32 * 0.5f32
     w.cuts[0] = gpu.Cut { bounds: f32x4(cx, cy, cx, cy), limits: f32x4(0.0), radius: 0.0 }
     w.depth = 0
+    w.project_depth = 0
+    w.projection = zeroed(gpu.Projection)
     w.clip_id = 0
     w.ready = false
     w.drawing = true
@@ -61,10 +63,9 @@ pub fn round_clip(w: *Window, bounds: Rect, radius: i64) -> bool {
     let depth = w.depth
     if !w.drawing || depth < 0 || depth >= w.clips.len - 1 || !bounded(bounds) ||
        radius < 0 || radius > 1048576 || (radius > 0 && w.cuts[depth].radius > 0.0f32) { return false }
-    // intersect validates coordinates in logical units. Clip to the window
-    // before scaling so a large scroll extent cannot exceed that limit.
-    let visible = intersect(bounds, rect(0, 0, w.width, w.height))
-    w.clips[depth + 1] = intersect(w.clips[depth], physical(visible, w.scale))
+    // A layer can bring offscreen content into view. Its local viewport
+    // was computed when it began, including the window's output scale.
+    w.clips[depth + 1] = overlap(w.clips[depth], physical(bounds, w.scale))
     w.depth = depth + 1
     w.clip_id += 1
     if radius == 0 {
@@ -83,7 +84,7 @@ pub fn round_clip(w: *Window, bounds: Rect, radius: i64) -> bool {
 }
 
 pub fn unclip(w: *Window) -> bool {
-    if !w.drawing || w.depth <= 0 || w.depth >= w.clips.len { return false }
+    if !w.drawing || w.depth <= 0 || w.depth == w.project_depth || w.depth >= w.clips.len { return false }
     w.depth -= 1
     w.clip_id += 1
     true
@@ -102,7 +103,17 @@ fn batch(w: *Window, clip: Rect, depth: i64, source: Source) -> *gpu.Batch {
     }
     reserve_array(gpu.Batch, w.arena, &f.batches, f.groups, &w.reserved, f.groups + 1)
     let result = f.batches + f.groups
-    *result = gpu.Batch { x: clip.x, y: clip.y, width: clip.width, height: clip.height, first: f.count, count: 0,
+    var box = clip
+    var projection = w.projection
+    let layer = w.project_depth
+    if layer > 0 && layer <= depth && layer < w.clips.len {
+        // The parent scissor stays fixed while the inner clip moves with the layer.
+        box = w.clips[layer - 1]
+        projection.clip = f32x4(clip.x as f32, clip.y as f32,
+                                 (clip.x + clip.width) as f32, (clip.y + clip.height) as f32)
+    }
+    *result = gpu.Batch { x: box.x, y: box.y, width: box.width, height: box.height, first: f.count, count: 0,
+                          projection,
                           cut: w.cuts[depth], clip_id: w.clip_id, slot: source.slot }
     result.cut.limits = source.limits
     f.groups += 1
@@ -138,6 +149,11 @@ fn white(w: *Window) -> Source {
     atlas(f32x4(texel, texel, 0.0, 0.0))
 }
 
+fn viewport(w: *Window) -> Rect {
+    let layer = w.project_depth
+    if layer > 0 && layer < w.clips.len { w.clips[layer] } else { w.clips[0] }
+}
+
 // Keep the rasterized quad close to the viewport. Map the shortened, padded
 // frame back into the original texture and gradient to preserve their scale.
 fn large_box(w: *Window, depth: i64, r: Rect, corner: f32, stroke: f32, soft: f32,
@@ -145,10 +161,13 @@ fn large_box(w: *Window, depth: i64, r: Rect, corner: f32, stroke: f32, soft: f3
     // Leave a corner diameter, the stroke and both soft edges outside
     // the viewport so only an invisible straight section is removed.
     let margin = (corner * 2.0f32 + stroke) as i64 + 2 * padding + 2
-    let x = if r.x < -margin { -margin } else { r.x }
-    let y = if r.y < -margin { -margin } else { r.y }
-    let right = if r.x + r.width > w.pixels_w + margin { w.pixels_w + margin } else { r.x + r.width }
-    let bottom = if r.y + r.height > w.pixels_h + margin { w.pixels_h + margin } else { r.y + r.height }
+    let view = viewport(w)
+    let x = if r.x < view.x-margin { view.x-margin } else { r.x }
+    let y = if r.y < view.y-margin { view.y-margin } else { r.y }
+    let end_x = view.x + view.width + margin
+    let end_y = view.y + view.height + margin
+    let right = if r.x + r.width > end_x { end_x } else { r.x + r.width }
+    let bottom = if r.y + r.height > end_y { end_y } else { r.y + r.height }
     let width = (r.width + 2 * padding) as f32
     let height = (r.height + 2 * padding) as f32
     let draw_w = (right - x + 2 * padding) as f32
@@ -233,8 +252,15 @@ pub fn mask(w: *Window, bounds: Rect, u: i64, v: i64, brush: Paint) -> bool {
 }
 
 pub fn picture(w: *Window, bounds: Rect, slot: i64, uv: f32x4, limits: f32x4) -> bool {
-    let source = Source { slot: slot, uv: uv, limits: limits }
-    box(w, bounds, 0.0, source, solid(0xffffff))
+    picture_alpha(w, bounds, slot, uv, limits, 1.0)
+}
+
+pub fn picture_alpha(w: *Window, bounds: Rect, slot: i64, uv: f32x4, limits: f32x4, opacity: f32) -> bool {
+    if !(opacity >= 0.0f32 && opacity <= 1.0f32) { return false }
+    if opacity == 0.0f32 { return true }
+    let source = Source { slot, uv, limits }
+    let tint = f32x4(1.0, 1.0, 1.0, opacity)
+    box(w, bounds, 0.0, source, Paint { top: tint, bottom: tint, stroke: 0.0, softness: 0.0 })
 }
 
 // Clip the centerline to the viewport expanded by its radius and feather.
@@ -271,11 +297,12 @@ pub fn line(w: *Window, x0: i64, y0: i64, x1: i64, y1: i64, thickness: f32, colo
     let bx = x1 as f64 * scale
     let by = y1 as f64 * scale
     var span = Span { first: 0.0, last: 1.0 }
-    if !clip_axis(&span, ax, bx, -margin, w.pixels_w as f64 + margin) ||
-        !clip_axis(&span, ay, by, -margin, w.pixels_h as f64 + margin) { return true }
+    let view = viewport(w)
+    if !clip_axis(&span, ax, bx, view.x as f64 - margin, (view.x + view.width) as f64 + margin) ||
+        !clip_axis(&span, ay, by, view.y as f64 - margin, (view.y + view.height) as f64 + margin) { return true }
     // A tighter scissor can reject a segment, but changing its endpoints
     // here would change subpixel coverage inside an otherwise identical clip.
-    if clip.width != w.pixels_w || clip.height != w.pixels_h {
+    if clip != view {
         var visible = span
         if !clip_axis(&visible, ax, bx, clip.x as f64 - margin, (clip.x + clip.width) as f64 + margin) ||
             !clip_axis(&visible, ay, by, clip.y as f64 - margin, (clip.y + clip.height) as f64 + margin) { return true }

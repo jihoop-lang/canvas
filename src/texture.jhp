@@ -1,6 +1,6 @@
 import "../vulkan/mod.jhp" as gpu
 import "window.jhp" { Window }
-import "canvas.jhp" { picture }
+import "canvas.jhp" { picture, picture_alpha }
 import "coords.jhp" { Rect, rect, bounded, physical }
 
 pub import "../vulkan/mod.jhp" { Image, DmaBuf }
@@ -50,6 +50,11 @@ pub fn free_image(w: *Window, img: Image) -> bool {
 
 // The source is in image pixels. Only the destination follows window scale.
 pub fn image_region(w: *Window, img: Image, src: Rect, dst: Rect) -> bool {
+    image_region_alpha(w, img, src, dst, 1.0)
+}
+
+pub fn image_region_alpha(w: *Window, img: Image, src: Rect, dst: Rect, opacity: f32) -> bool {
+    if !(opacity >= 0.0f32 && opacity <= 1.0f32) { return false }
     if w == null || !w.drawing || !gpu.valid_image(&w.renderer, img) ||
        !bounded(src) || src.x < 0 || src.y < 0 || src.width == 0 || src.height == 0 ||
        src.x + src.width > img.width || src.y + src.height > img.height || !bounded(dst) { return false }
@@ -60,16 +65,26 @@ pub fn image_region(w: *Window, img: Image, src: Rect, dst: Rect) -> bool {
     let size = f32x4(img.width as f32, img.height as f32, img.width as f32, img.height as f32)
     let uv = f32x4(x, y, width, height) / size
     let limits = f32x4(x + 0.5f32, y + 0.5f32, x + width - 0.5f32, y + height - 0.5f32) / size
-    picture(w, physical(dst, w.scale), img.slot, uv, limits)
+    picture_alpha(w, physical(dst, w.scale), img.slot, uv, limits, opacity)
 }
 
 pub fn image(w: *Window, img: Image, dst: Rect) -> bool {
     image_region(w, img, rect(0, 0, img.width, img.height), dst)
 }
 
+// Fade the premultiplied texture in the shader without re-uploading it.
+pub fn image_alpha(w: *Window, img: Image, dst: Rect, opacity: f32) -> bool {
+    image_region_alpha(w, img, rect(0, 0, img.width, img.height), dst, opacity)
+}
+
 // Fill the destination without stretching. Crop in normalized coordinates
 // so even a source smaller than the window can lose fractions of a pixel.
 pub fn image_cover(w: *Window, img: Image, dst: Rect) -> bool {
+    image_cover_alpha(w, img, dst, 1.0)
+}
+
+pub fn image_cover_alpha(w: *Window, img: Image, dst: Rect, opacity: f32) -> bool {
+    if !(opacity >= 0.0f32 && opacity <= 1.0f32) { return false }
     if w == null || !w.drawing || !gpu.valid_image(&w.renderer, img) || !bounded(dst) { return false }
     let box = physical(dst, w.scale)
     if box.width == 0 || box.height == 0 { return true }
@@ -80,7 +95,7 @@ pub fn image_cover(w: *Window, img: Image, dst: Rect) -> bool {
     let uv = f32x4((1.0f32 - width) * 0.5f32, (1.0f32 - height) * 0.5f32, width, height)
     let x = 0.5f32 / img.width as f32
     let y = 0.5f32 / img.height as f32
-    picture(w, box, img.slot, uv, f32x4(x, y, 1.0f32 - x, 1.0f32 - y))
+    picture_alpha(w, box, img.slot, uv, f32x4(x, y, 1.0f32 - x, 1.0f32 - y), opacity)
 }
 
 // Align the first sample with the first texel when reducing a pixel grid.

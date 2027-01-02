@@ -17,6 +17,12 @@ pub fn contains(r: Rect, x: i64, y: i64) -> bool {
 
 pub fn intersect(a: Rect, b: Rect) -> Rect {
     if !bounded(a) || !bounded(b) { return zeroed(Rect) }
+    overlap(a, b)
+}
+
+// Internal coordinates already checked before scaling. A scaled layer's
+// viewport can be larger than the logical size limit.
+pub fn overlap(a: Rect, b: Rect) -> Rect {
     let x = if a.x > b.x { a.x } else { b.x }
     let y = if a.y > b.y { a.y } else { b.y }
     let right = if a.x + a.width < b.x + b.width { a.x + a.width } else { b.x + b.width }

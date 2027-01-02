@@ -13,11 +13,11 @@ pub fn test_unopened() {
     canvas.close(&w)
 }
 
-// Compare both SPIR-V modules byte for byte at -O0 and -O3.
+// Compare both kinds of SPIR-V modules byte for byte at -O0 and -O3.
 pub fn test_shaders(ctx: *Context) {
     shaders(ctx, "-O0", "debug-")
     shaders(ctx, "-O3", "optimized-")
-    for name in ["vertex.spv", "fragment.spv"] {
+    for name in ["vertex.spv", "fragment.spv", "project-vertex.spv", "project-fragment.spv"] {
         let debug = read(ctx, format(ctx.mem, f"{ctx.tmp}/debug-{name}"))
         let optimized = read(ctx, format(ctx.mem, f"{ctx.tmp}/optimized-{name}"))
         expect_equal(debug, optimized)
